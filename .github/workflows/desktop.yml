@@ -19,14 +19,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: stable
           cache: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
       - name: Check extension and dashboard
@@ -58,19 +58,19 @@ jobs:
           } finally {
             & $app --uninstall
           }
-      - name: Record verification of the release binary
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == Windows ]]; then file=dist/dlm-windows-amd64.exe; else file=dist/dlm-linux-amd64; fi
-          sha256sum "$file" > desktop-tested.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tested-${{ runner.os }}
-          path: desktop-tested.txt
-          retention-days: 7
       - name: Test daemon
         shell: bash
         working-directory: daemon
         run: |
           go vet ./...
           go test -race ./...
+      - name: Record verification of the release binary
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then file=dist/dlm-windows-amd64.exe; else file=dist/dlm-linux-amd64; fi
+          sha256sum "$file" > desktop-tested.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: tested-${{ runner.os }}
+          path: desktop-tested.txt
+          retention-days: 7

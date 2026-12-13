@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,19 @@ import (
 	"testing"
 	"time"
 )
+
+// Windows reports only a read-only attribute through FileMode. Its access
+// controls come from the profile directory ACL, not Unix mode bits.
+func checkPrivateMode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != want {
+		t.Fatalf("expected %s mode %04o, got %04o", path, want, fi.Mode().Perm())
+	}
+}
 
 func TestContentRangeKnownZeroVsUnknown(t *testing.T) {
 	cases := []struct {
@@ -294,12 +308,8 @@ func TestCredentialHeadersNotPersistedOrLeakedAndLegacyMigration(t *testing.T) {
 	}
 
 	// Verify directory and state.json permissions were tightened to private modes.
-	if fi, err := os.Stat(cfgDir); err != nil || fi.Mode().Perm() != 0700 {
-		t.Fatalf("expected configDir mode 0700, got %v (err=%v)", fi.Mode().Perm(), err)
-	}
-	if fi, err := os.Stat(statePath); err != nil || fi.Mode().Perm() != 0600 {
-		t.Fatalf("expected state.json mode 0600, got %v (err=%v)", fi.Mode().Perm(), err)
-	}
+	checkPrivateMode(t, cfgDir, 0700)
+	checkPrivateMode(t, statePath, 0600)
 
 	// Verify legacy credentials were scrubbed from state.json on disk and from Snapshot.
 	migratedDisk, err := os.ReadFile(statePath)
@@ -468,9 +478,7 @@ func TestCredentialHeadersNotPersistedOrLeakedAndLegacyMigration(t *testing.T) {
 		t.Fatalf("NewManager on corrupt state failed: %v", err)
 	}
 	mgrCorrupt.Shutdown()
-	if fi, err := os.Stat(corruptPath + ".corrupt"); err != nil || fi.Mode().Perm() != 0600 {
-		t.Fatalf("expected .corrupt backup mode 0600, got %v (err=%v)", fi.Mode().Perm(), err)
-	}
+	checkPrivateMode(t, corruptPath+".corrupt", 0600)
 }
 
 func TestCrossOriginRefreshClearsCredentials(t *testing.T) {

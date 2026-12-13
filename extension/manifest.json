@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "incognito": "not_allowed",
   "name": "Velox Download Manager",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Pause, resume and manage downloads in Chrome. Requires the Velox desktop app for Windows or Linux.",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA01ys5Lt+Ft5ysrauRo3n408YiZzvwRcNbJ77Xf5auI+1NnmslOzJ9kKtxyzyGfKIJKAz/ySfgBcrVeIcbhYm9aggE1NsIeC0oK/P14XxloWQqnJypTm1mjUmbeM5zaMZ3XpbnENzHoc0l+oqup6YfLUrek0fucR0uHMNeUd4BZz0wjSQbuqoFnDwE/whg3ZuuXgvYWqDH23j/1XS0sPoMkKJH9TqH17NZaVU4HxjzNjwWVQ9gdToB2R/ZgWGxlnER6ZhjtMlrD6JR+qUxTFjPeA0M1fagCNflEvoRjddcEA5vh2aJJdh1G9WYy5ffR1YkfEv7Ru0k/qTKrNgxvHA5QIDAQAB",

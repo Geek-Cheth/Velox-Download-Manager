@@ -72,9 +72,12 @@ func spawnViaWin32Process(bin string, args []string) (int, <-chan error, error) 
 		parts = append(parts, quoteWindowsArg(a))
 	}
 	cmdLine := strings.Join(parts, " ")
+	// Windows PowerShell needs a typed Win32_ProcessStartup instance for
+	// the embedded argument. A client-only CIM object can yield 0x80041005.
 	psScript := fmt.Sprintf(
-		"$s = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ShowWindow=0}; "+
-			"$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=%s;ProcessStartupInformation=$s}; "+
+		"$ErrorActionPreference = 'Stop'; "+
+			"$s = ([wmiclass]'Win32_ProcessStartup').CreateInstance(); $s.ShowWindow = [uint16]0; "+
+			"$r = ([wmiclass]'Win32_Process').Create(%s, $null, $s); "+
 			"if ($r.ReturnValue -ne 0) { exit [int]$r.ReturnValue }; "+
 			"Write-Output $r.ProcessId",
 		psSingleQuote(cmdLine),

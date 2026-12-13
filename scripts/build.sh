@@ -17,11 +17,11 @@ echo "Running Go tests..."
 (cd "$DAEMON_DIR" && go test -v -race ./...)
 
 echo "Building Linux (amd64) binary..."
-(cd "$DAEMON_DIR" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$DIST_DIR/dlm-linux-amd64.tmp" ./cmd/dlm)
+(cd "$DAEMON_DIR" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o "$DIST_DIR/dlm-linux-amd64.tmp" ./cmd/dlm)
 mv -f "$DIST_DIR/dlm-linux-amd64.tmp" "$DIST_DIR/dlm-linux-amd64"
 
 echo "Building Windows (amd64) binary..."
-(cd "$DAEMON_DIR" && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$DIST_DIR/dlm-windows-amd64.exe.tmp" ./cmd/dlm)
+(cd "$DAEMON_DIR" && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o "$DIST_DIR/dlm-windows-amd64.exe.tmp" ./cmd/dlm)
 mv -f "$DIST_DIR/dlm-windows-amd64.exe.tmp" "$DIST_DIR/dlm-windows-amd64.exe"
 
 echo "Packaging Chrome/Brave extension..."

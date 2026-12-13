@@ -33,3 +33,24 @@ The extension is a companion, not a standalone downloader. Do not submit it whil
 | `notifications`, `alarms` | Report download events and periodically check the desktop connection. |
 
 Review the disclosure form against actual behavior. Account for URLs, page context, cookies, filenames and local history even though Velox has no hosted backend. All executable extension code is bundled locally.
+
+## Publisher materials
+
+- [Desktop download](https://github.com/Geek-Cheth/Velox-Download-Manager/releases/latest)
+- [Setup](https://github.com/Geek-Cheth/Velox-Download-Manager#get-started)
+- [Support](https://github.com/Geek-Cheth/Velox-Download-Manager/issues)
+- [Privacy policy](https://github.com/Geek-Cheth/Velox-Download-Manager/blob/main/PRIVACY.md)
+- [Listing graphics](../dist/store-assets) include three 1280 × 800 screenshots, a 128px icon, a 440 × 280 small tile and a 1400 × 560 marquee. The screenshots show the running app with sample downloads.
+
+### Reviewer instructions
+
+1. Use Windows or Linux x64 and a standard desktop installation of Chrome 116 or later. No Velox account is required. Download the companion from the release page. Check the SHA-256 and keep the executable in a permanent folder.
+2. Run `.\dlm-windows-amd64.exe --install` from PowerShell or `chmod +x ./dlm-linux-amd64 && ./dlm-linux-amd64 --install` from a Linux terminal. The command registers the executable with the browser for this user.
+3. Open the installed extension and choose **Dashboard**. Paste the direct URL of a public test file into the toolbar. Check progress in the side panel. Pause, resume and set a speed limit on a file served with byte-range support.
+4. Automatic handling starts off. Read the notice, enable handling and click another download link. Disable handling and repeat to confirm Chrome keeps the file. Remove test downloads and run the same executable with `--uninstall` to remove registration.
+
+### Data disclosure worksheet
+
+Review the actual form at submission. Authentication information can include site cookies and signed download URLs. Web history can include download and source page addresses. User activity includes the chosen download and replacement-link actions. File names, progress and paths appear in local history. The extension sends the details needed for each action to the local desktop app. That app contacts the requested server, which receives the request and network address. Cookies and authorization headers stay in memory. Addresses, which can include private parameters, may persist in local history.
+
+Velox has no analytics service, remote executable code, advertising or data sales. Explain the use of site access for handling downloads from arbitrary HTTP and HTTPS sources and matching replacement links. Disclose the local companion requirement and the optional automatic handoff prominently. Recheck these answers and the public policy whenever the implementation changes.

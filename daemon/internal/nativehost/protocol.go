@@ -11,7 +11,7 @@ const (
 	HostName           = "com.velox.dlm"
 	DefaultExtensionID = "jjdlcohoegcambfgdihjfgjkhlfejokk"
 	Origin             = "chrome-extension://jjdlcohoegcambfgdihjfgjkhlfejokk/"
-	Version            = "1.0.0"
+	Version            = "1.0.1"
 	MaxMessageBytes    = 1 << 20
 	DefaultPort        = 6888
 	DefaultHost        = "127.0.0.1"
