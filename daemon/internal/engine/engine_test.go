@@ -758,6 +758,34 @@ func TestAutoRecaptureAwaitRefreshRouting(t *testing.T) {
 	}
 }
 
+func TestSetSpeedLimitRecalculatesETA(t *testing.T) {
+	// Keep the measured rate fixed so the test covers both sides of the
+	// new ceiling without relying on when the first network sample arrives.
+	for _, tc := range []struct {
+		measuredKBPS, wantSeconds int64
+	}{
+		{8, 128}, // The lower ceiling doubles the estimated time.
+		{2, 256}, // A slower source already determines the estimated time.
+	} {
+		task := &DownloadTask{
+			ID: "sample", Status: StatusDownloading, SpeedLimitKBPS: 8,
+			TotalSize: 513 * 1024, Downloaded: 1024, etaSpeed: float64(tc.measuredKBPS * 1024),
+		}
+		task.ETA = task.computeETALocked()
+		mgr := &Manager{
+			tasks: map[string]*DownloadTask{task.ID: task}, order: []string{task.ID},
+			statePath: filepath.Join(t.TempDir(), "state.json"),
+		}
+		got, err := mgr.SetSpeedLimit(task.ID, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.ETA != tc.wantSeconds {
+			t.Errorf("at %d KB/s and a 4 KB/s ceiling, ETA = %d seconds, want %d", tc.measuredKBPS, got.ETA, tc.wantSeconds)
+		}
+	}
+}
+
 func TestPerTaskSpeedLimiter(t *testing.T) {
 	data, expectedHash := makePayload(192 * 1024) // 192 KB
 
@@ -818,7 +846,7 @@ func TestPerTaskSpeedLimiter(t *testing.T) {
 		t.Fatalf("AddDownload task2 failed: %v", err)
 	}
 
-	prev := waitForTask(t, mgr, task2.ID, 5*time.Second, func(d *DownloadTask) bool {
+	waitForTask(t, mgr, task2.ID, 5*time.Second, func(d *DownloadTask) bool {
 		return d.Status == StatusDownloading && d.Downloaded > 0 && d.ETA > 0
 	})
 
@@ -826,8 +854,9 @@ func TestPerTaskSpeedLimiter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetSpeedLimit(4) failed: %v", err)
 	}
-	if throttled.ETA <= prev.ETA {
-		t.Fatalf("expected lowering limit from 8 KB/s to 4 KB/s to increase ETA immediately (prev=%ds, got=%ds)", prev.ETA, throttled.ETA)
+	// A slow initial sample can already put the measured rate below 4 KB/s.
+	if throttled.SpeedLimitKBPS != 4 || throttled.ETA*4096 < throttled.TotalSize-throttled.Downloaded {
+		t.Fatalf("live limit %d KB/s and ETA %ds are inconsistent with %d bytes remaining", throttled.SpeedLimitKBPS, throttled.ETA, throttled.TotalSize-throttled.Downloaded)
 	}
 
 	updated, err := mgr.SetSpeedLimit(task2.ID, 0)
