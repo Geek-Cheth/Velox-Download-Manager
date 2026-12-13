@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Velox Download Manager</title>
+  <link rel="icon" href="/velox.svg" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/velox.svg" width="30" height="30" alt="" />
+        <span class="brand-name">Velox</span>
+        <span class="conn-indicator" id="connPill" role="status">
+          <span class="dot offline" id="connDot"></span>
+          <span class="conn-text" id="connText">Connecting…</span>
+        </span>
+      </div>
+
+      <div class="topbar-right">
+        <div class="speed-pill" id="speedPill" title="Total active download speed">
+          <svg viewBox="0 0 100 24" width="100" height="24" aria-hidden="true">
+            <polyline id="speedTrace" points="0,22 100,22" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" fill="none"/>
+          </svg>
+          <span aria-hidden="true">↓</span>
+          <span id="globalSpeed">0 B/s</span>
+        </div>
+
+        <button class="icon-pill-btn" id="themeToggleBtn" type="button" title="Switch theme" aria-label="Switch theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+          </svg>
+        </button>
+
+        <button class="icon-pill-btn" id="openSettingsBtn" type="button" title="Settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="heading">
+      <h1>Downloads</h1>
+      <button class="btn btn-primary" id="openAddModalBtn" type="button">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+        <span>Add download</span>
+      </button>
+    </div>
+
+    <div class="await-banner hidden" id="awaitBanner" role="status">
+      <div class="await-banner-content">
+        <div class="await-banner-text">
+          Click the download link again for <strong id="awaitFilename">—</strong>
+          <span class="await-sub" id="awaitPageUrl"></span>
+        </div>
+      </div>
+      <div class="await-banner-actions">
+        <button class="btn btn-sm btn-ghost hidden" id="awaitOpenPageBtn" type="button">Open Page</button>
+        <button class="btn btn-sm btn-danger" id="cancelAwaitBtn" type="button">Cancel</button>
+      </div>
+    </div>
+
+    <div class="filter-bar">
+      <div class="segmented-tabs" role="group" aria-label="Filter by status">
+        <button class="seg-tab active" data-status-filter="all" type="button" aria-pressed="true">
+          <span>All</span>
+          <span class="tab-count hidden" id="countAll">0</span>
+        </button>
+        <button class="seg-tab" data-status-filter="active" type="button" aria-pressed="false">
+          <span>Active</span>
+          <span class="tab-count hidden" id="countActive">0</span>
+        </button>
+        <button class="seg-tab" data-status-filter="attention" type="button" aria-pressed="false">
+          <span>Stopped</span>
+          <span class="tab-count hidden" id="countAttention">0</span>
+        </button>
+        <button class="seg-tab" data-status-filter="completed" type="button" aria-pressed="false">
+          <span>Finished</span>
+          <span class="tab-count hidden" id="countCompleted">0</span>
+        </button>
+      </div>
+
+      <div class="filter-controls">
+        <select id="categoryFilter" aria-label="Filter by file type">
+          <option value="all">All types</option>
+          <option value="compressed">Archives</option>
+          <option value="video">Video</option>
+          <option value="audio">Audio</option>
+          <option value="document">Documents</option>
+          <option value="program">Programs</option>
+          <option value="other">Other</option>
+        </select>
+
+        <div class="search-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.3-4.3" />
+          </svg>
+          <input type="search" id="searchInput" aria-label="Search downloads" placeholder="Search downloads" />
+        </div>
+      </div>
+    </div>
+
+    <main class="content">
+      <div id="downloadList" class="download-list"></div>
+
+      <div id="emptyState" class="empty-state hidden">
+        <svg class="empty-icon" viewBox="0 0 200 112" width="200" height="112" fill="none" stroke="currentColor" aria-hidden="true">
+          <path opacity=".15" d="m100 44 91 30-91 31L9 74zM9 74v7l91 31 91-31v-7"/>
+          <path opacity=".35" d="m100 40 67 22-67 23-67-23zM33 62v7l67 23 67-23v-7"/>
+          <path fill="var(--panel)" d="m100 36 44 14-44 15-44-15zM56 50v7l44 15 44-15v-7l-44 15z"/>
+          <path stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M100 8v42m-13-13 13 13 13-13"/>
+          <path opacity=".6" stroke-dasharray="2 4" d="M82 6v26M118 6v26M66 21v18M134 21v18"/>
+        </svg>
+        <h2 id="emptyTitle">No downloads yet</h2>
+        <p id="emptyHint">Drop a link here or choose Add download.</p>
+        <button type="button" class="btn hidden" id="resetFilters">Clear filters</button>
+      </div>
+    </main>
+    <footer>
+      <button type="button" id="folderBtn" title="Change download folder">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 6a2 2 0 0 1 2-2h6l3 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/></svg>
+        <span id="folderName">Download folder</span>
+      </button>
+      <button class="hidden" id="clearCompletedBtn" type="button">Clear finished &amp; canceled</button>
+    </footer>
+  </div>
+
+  <dialog id="authModal" aria-labelledby="authHeading">
+    <div class="modal">
+      <div class="modal-header"><h2 id="authHeading">Connect to Velox</h2></div>
+      <form id="authForm" class="modal-body">
+        <p>Open the dashboard from the Velox extension to connect automatically, or enter your access key below.</p>
+        <label class="field">
+          <span>Access key</span>
+          <input type="password" id="apiToken" autocomplete="off" required />
+        </label>
+        <details><summary>Where is my key?</summary>
+          <p>Open <code>api.token</code> in <code>~/.config/velox-dm</code> on Linux or <code>%APPDATA%\velox-dm</code> on Windows. Keep this key private.</p>
+        </details>
+        <div class="modal-actions"><button class="btn btn-primary" type="submit">Connect</button></div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Add Download Modal -->
+  <dialog id="addModal" aria-labelledby="addHeading">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="addHeading">Add download</h2>
+        <button class="icon-close-btn" data-close-modal="addModal" type="button" aria-label="Close">&times;</button>
+      </div>
+      <form id="addForm" class="modal-body">
+        <label class="field">
+          <span>Download link</span>
+          <input type="url" id="addUrl" required autofocus placeholder="https://example.com/archive.zip" />
+        </label>
+
+        <details class="advanced-options">
+          <summary>Advanced options</summary>
+          <div class="advanced-grid">
+            <div class="field-row">
+              <label class="field">
+                <span>Filename</span>
+                <input type="text" id="addFilename" placeholder="Auto-detect" />
+              </label>
+              <label class="field small">
+                <span>Connections</span>
+                <input type="number" id="addConnections" min="1" max="16" value="8" />
+              </label>
+            </div>
+            <div class="field-row">
+              <label class="field">
+                <span>Save to</span>
+                <input type="text" id="addSaveDir" placeholder="Default folder" />
+              </label>
+              <label class="field small">
+                <span>Speed limit (KB/s)</span>
+                <input type="number" id="addSpeedLimit" min="0" placeholder="Unlimited" />
+              </label>
+            </div>
+            <label class="field">
+              <span>Original page (for expired links)</span>
+              <input type="url" id="addPageUrl" placeholder="https://example.com/download-page" />
+            </label>
+          </div>
+        </details>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close-modal="addModal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Start download</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Refresh Expired Link Modal -->
+  <dialog id="refreshModal" aria-labelledby="refreshHeading">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="refreshHeading">Replace download link</h2>
+        <button class="icon-close-btn" data-close-modal="refreshModal" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="refresh-summary">
+          <strong id="refreshFilename">—</strong>
+          <span id="refreshProgressInfo"></span>
+        </div>
+        <div id="refreshError" class="dl-error hidden" role="alert"></div>
+
+        <div class="refresh-card">
+          <h3>Get a new link with the extension</h3>
+          <p class="help-text">
+            Open the source page in Chrome or Brave, then click its download button again.
+          </p>
+          <label class="field">
+            <span>Original page</span>
+            <input type="url" id="refreshPageUrl" placeholder="https://site.com/page-with-download-button" />
+          </label>
+          <button type="button" class="btn btn-amber" id="startAwaitRefreshBtn">
+            Open page
+          </button>
+        </div>
+
+        <div class="divider"><span>or</span></div>
+
+        <form id="manualRefreshForm" class="refresh-card">
+          <label class="field">
+            <span>Paste a new link to the same file</span>
+            <input type="url" id="refreshNewUrl" required placeholder="https://example.com/file.zip" />
+          </label>
+          <details><summary>Advanced options</summary>
+          <div class="field-row">
+            <label class="field">
+              <span>Cookie (optional)</span>
+              <input type="password" id="refreshCookie" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>Referer (optional)</span>
+              <input type="url" id="refreshReferer" placeholder="https://example.com/" />
+            </label>
+          </div>
+          </details>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" data-close-modal="refreshModal">Close</button>
+            <button type="submit" class="btn btn-primary">Resume download</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Speed Limit Modal -->
+  <dialog id="speedModal" aria-labelledby="speedHeading">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="speedHeading">Speed limit</h2>
+        <button class="icon-close-btn" data-close-modal="speedModal" type="button" aria-label="Close">&times;</button>
+      </div>
+      <form id="speedForm" class="modal-body">
+        <div class="refresh-summary">
+          <strong id="speedModalFilename">—</strong>
+          <span>Choose a speed to apply it now, or enter a custom limit.</span>
+        </div>
+        <div class="preset-grid" id="speedPresets">
+          <button type="button" class="btn btn-sm preset-btn" data-preset-kbps="0">Unlimited</button>
+          <button type="button" class="btn btn-sm preset-btn" data-preset-kbps="100">100 KB/s</button>
+          <button type="button" class="btn btn-sm preset-btn" data-preset-kbps="250">250 KB/s</button>
+          <button type="button" class="btn btn-sm preset-btn" data-preset-kbps="500">500 KB/s</button>
+          <button type="button" class="btn btn-sm preset-btn" data-preset-kbps="1024">1 MB/s</button>
+          <button type="button" class="btn btn-sm preset-btn" data-preset-kbps="2048">2 MB/s</button>
+          <button type="button" class="btn btn-sm preset-btn" data-preset-kbps="5120">5 MB/s</button>
+          <button type="button" class="btn btn-sm preset-btn" data-preset-kbps="10240">10 MB/s</button>
+        </div>
+        <label class="field">
+          <span>Custom limit (KB/s, 0 for unlimited)</span>
+          <input type="number" id="speedLimitInput" min="0" required />
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close-modal="speedModal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Apply</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Settings Modal -->
+  <dialog id="settingsModal" aria-labelledby="settingsHeading">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="settingsHeading">Settings</h2>
+        <button class="icon-close-btn" data-close-modal="settingsModal" type="button" aria-label="Close">&times;</button>
+      </div>
+      <form id="settingsForm" class="modal-body">
+        <label class="field">
+          <span>Download folder</span>
+          <input type="text" id="setDownloadDir" required />
+        </label>
+        <div class="field-row">
+          <label class="field">
+            <span>Connections per file (1–16)</span>
+            <input type="number" id="setConnections" min="1" max="16" required />
+          </label>
+          <label class="field">
+            <span>Downloads at once (1–10)</span>
+            <input type="number" id="setConcurrent" min="1" max="10" required />
+          </label>
+        </div>
+        <div class="field-row align-center">
+          <label class="field">
+            <span>Minimum size (KB, 0 for all)</span>
+            <input type="number" id="setMinSize" min="0" required />
+          </label>
+          <label class="pill-switch-label">
+            <input type="checkbox" id="setIntercept" class="pill-switch-input" />
+            <span class="pill-switch" aria-hidden="true">
+              <span class="pill-switch-thumb"></span>
+            </span>
+            <span>Handle browser downloads</span>
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close-modal="settingsModal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <dialog id="removeModal" aria-labelledby="removeHeading">
+    <form class="modal" id="removeForm">
+      <div class="modal-header"><h2 id="removeHeading">Remove download?</h2></div>
+      <div class="modal-body">
+        <strong id="removeName"></strong>
+        <p id="removeHint"></p>
+        <label id="removeFileLabel"><input type="checkbox" id="removeFile" /> Also delete the file from this computer</label>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-close-modal="removeModal" autofocus>Cancel</button>
+          <button type="submit" class="btn btn-primary">Remove</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+  <div id="toastContainer" class="toast-container" role="status"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

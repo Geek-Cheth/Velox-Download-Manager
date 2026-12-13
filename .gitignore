@@ -1,0 +1,11 @@
+*.tmp
+*.log
+*.dlmpart
+.DS_Store
+Thumbs.db
+*.pem
+*.crx
+api.token
+state.json
+node_modules/
+/dist/velox-store.zip

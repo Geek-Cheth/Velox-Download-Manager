@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.png binary
+*.zip binary
+*.exe binary
+dist/dlm-linux-amd64 binary

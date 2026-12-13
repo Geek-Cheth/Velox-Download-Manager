@@ -1,0 +1,76 @@
+name: Desktop and extension
+
+on:
+  push:
+    branches: [main, velox/monochrome-review]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check extension and dashboard
+        shell: bash
+        run: node --test tests/*.test.cjs
+      - name: Exercise the packaged desktop app
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python tests/desktop.py dist/dlm-windows-amd64.exe
+          else
+            python3 tests/desktop.py dist/dlm-linux-amd64
+          fi
+      - name: Verify Windows browser registration on the disposable runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $app = Resolve-Path dist/dlm-windows-amd64.exe
+          try {
+            1..2 | ForEach-Object {
+              $result = & $app --install | ConvertFrom-Json
+              if (!$result.ok) { throw "Registration failed" }
+              $status = & $app --status | ConvertFrom-Json
+              foreach ($browser in 'google-chrome','brave') {
+                $entry = $status.browsers | Where-Object browser -eq $browser
+                if (!$entry.installed -or !$entry.registered) { throw "Missing registration for $browser" }
+              }
+            }
+          } finally {
+            & $app --uninstall
+          }
+      - name: Record verification of the release binary
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then file=dist/dlm-windows-amd64.exe; else file=dist/dlm-linux-amd64; fi
+          sha256sum "$file" > desktop-tested.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-${{ runner.os }}
+          path: desktop-tested.txt
+          retention-days: 7
+      - name: Test daemon
+        shell: bash
+        working-directory: daemon
+        run: |
+          go vet ./...
+          go test -race ./...
