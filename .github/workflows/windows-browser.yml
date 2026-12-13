@@ -1,0 +1,52 @@
+name: Windows browser integration
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/windows-browser.yml
+      - tests/windows-browser.cjs
+      - dist/dlm-windows-amd64.exe
+      - dist/velox-extension.zip
+
+permissions:
+  contents: read
+
+jobs:
+  chrome:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Prepare Chrome for Testing and the unpacked distribution
+        shell: pwsh
+        run: |
+          npm install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node node_modules/playwright/cli.js install chromium --no-shell
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Expand-Archive dist/velox-extension.zip -DestinationPath "$env:RUNNER_TEMP/velox-extension"
+      - name: Register the companion and test Chrome handoff
+        shell: pwsh
+        run: |
+          $app = Resolve-Path dist/dlm-windows-amd64.exe
+          try {
+            $registration = & $app --install | ConvertFrom-Json
+            if (!$registration.ok) { throw "Native host registration failed" }
+            node tests/windows-browser.cjs
+            if ($LASTEXITCODE) { throw "Browser checks failed" }
+          } finally {
+            & $app --uninstall
+          }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-chrome-evidence
+          path: windows-chrome.json
+          if-no-files-found: error
+          retention-days: 14
