@@ -14,7 +14,7 @@ const profile = path.join(process.env.RUNNER_TEMP, 'velox-browser');
 const extension = path.join(process.env.RUNNER_TEMP, 'velox-extension');
 const origin = 'chrome-extension://jjdlcohoegcambfgdihjfgjkhlfejokk';
 const key = path.join(process.env.APPDATA, 'velox-dm', 'api.token');
-const payload = Buffer.alloc(8 * 1024 * 1024);
+const payload = Buffer.alloc(12 * 1024 * 1024);
 for (let i = 0; i < payload.length; i++) payload[i] = (i + Math.floor(i / 4096)) % 251;
 
 const server = http.createServer((req, res) => {
@@ -83,6 +83,7 @@ async function test(context) {
   await side.goto(origin + '/sidepanel.html');
   await side.waitForSelector('#statusDot.online');
   assert.equal(await popup.isChecked('#interceptToggle'), false);
+  await popup.bringToFront();
   await popup.check('#interceptToggle');
   await waitFor('opt-in', async () => (await state()).settings.interceptEnabled);
 
@@ -92,9 +93,11 @@ async function test(context) {
   await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: folder });
   const url = 'http://127.0.0.1:' + server.address().port;
   await page.goto(url);
+  await page.bringToFront();
   await page.click('a:first-child');
   const current = () => task('sample.zip');
   await waitFor('browser handoff', async () => (await current())?.downloaded > 0);
+  await dashboard.bringToFront();
   await dashboard.click('[data-action=pause]');
   await waitFor('pause', async () => (await current()).status === 'paused');
   await dashboard.click('[data-speed-id]');
@@ -107,24 +110,29 @@ async function test(context) {
   const delta = (await current()).downloaded - start;
   const bytesPerSecond = delta * 1000 / (Date.now() - before);
   assert(bytesPerSecond > 0 && bytesPerSecond < 790000, 'Unexpected transfer rate');
+  await side.bringToFront();
   await side.click('[data-action=speed]');
   await side.click('[data-speed-preset="0"]');
   await waitFor('completed file', async () => (await current()).status === 'completed');
   assert(fs.readFileSync((await current()).targetPath).equals(payload));
   assert(!fs.existsSync(path.join(folder, 'sample.zip')), 'Duplicate Chrome download');
 
+  await popup.bringToFront();
   await popup.uncheck('#interceptToggle');
   await waitFor('opt-out', async () => !(await state()).settings.interceptEnabled);
+  await page.bringToFront();
   await page.click('a:last-child');
   const fallback = path.join(folder, 'browser.pdf');
   await waitFor('browser fallback', () => fs.existsSync(fallback));
   assert(fs.readFileSync(fallback).equals(payload.subarray(0, 524288)));
   assert.equal(await task('browser.pdf'), undefined);
 
+  await popup.bringToFront();
   await popup.fill('#quickUrl', url + '/expired/test.pdf');
   await popup.press('#quickUrl', 'Enter');
   await waitFor('expired link', async () =>
     (await state()).downloads.some(t => t.status === 'link_expired'));
+  await dashboard.bringToFront();
   await dashboard.click('[data-refresh-id]');
   await dashboard.fill('#refreshNewUrl', url + '/test.pdf');
   await dashboard.click('#manualRefreshForm button[type=submit]');
@@ -159,6 +167,9 @@ async function run() {
 
 run().catch(error => {
   // Avoid logging dashboard URLs or authentication material from browser diagnostics.
+  for (const line of error.message.split('\n').filter(line => line.includes('waiting for locator'))) {
+    console.error(line.replace(/https?:\/\/\S+/g, '[URL]'));
+  }
   console.error(error.message.split('\n')[0].replace(/https?:\/\/\S+/g, '[URL]'));
   process.exitCode = 1;
 }).finally(() => server.close());
