@@ -260,7 +260,7 @@ func handleEnsureDaemon(stdout io.Writer, cfg Config, req Request) error {
 	}
 
 	lockPath := filepath.Join(cfg.ConfigDir, "daemon-start.lock")
-	lock, err := AcquireFileLockTimeout(lockPath, 11*time.Second)
+	lock, err := AcquireFileLockTimeout(lockPath, 18*time.Second)
 	if err != nil {
 		return writeErr(stdout, "failed to acquire start lock: "+err.Error(), "")
 	}
@@ -288,14 +288,18 @@ func handleEnsureDaemon(stdout io.Writer, cfg Config, req Request) error {
 		"--port", portStr,
 		"--config", cfg.ConfigDir,
 	}
-	// Include the WMI fallback in the startup budget (up to 8s of 12s).
-	deadline := time.Now().Add(12 * time.Second)
+	// Include the WMI fallback in the startup budget (up to 15s of 20s), while
+	// still guaranteeing a 5s health-check window after spawn succeeds.
+	deadline := time.Now().Add(20 * time.Second)
 	watchDone := make(chan struct{})
 	defer close(watchDone)
 	pid, earlyExitCh, err := spawnDetachedDaemon(bin, args, daemonLog, watchDone)
 	_ = daemonLog.Close()
 	if err != nil {
 		return writeErr(stdout, "failed to start daemon: "+err.Error(), readLogTail(daemonLogPath, 512))
+	}
+	if minDeadline := time.Now().Add(5 * time.Second); deadline.Before(minDeadline) {
+		deadline = minDeadline
 	}
 
 	ticker := time.NewTicker(50 * time.Millisecond)

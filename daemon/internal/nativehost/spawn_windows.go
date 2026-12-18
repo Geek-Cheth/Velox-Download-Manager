@@ -22,7 +22,7 @@ const (
 )
 
 func spawnViaWin32Process(bin string, args []string, logPath string, done <-chan struct{}) (int, <-chan error, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	script := win32ProcessScript(bin, args, logPath)
 	ps := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encodePowerShellCommand(script))

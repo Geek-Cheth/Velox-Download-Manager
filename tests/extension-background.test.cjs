@@ -1198,7 +1198,7 @@ test('extractBaseFilename and download handoff strip Windows backslash and mixed
   assert.deepEqual(h.calls.cancel, [606]);
 });
 
-test('ensure_daemon uses 20000ms native messaging timeout while status uses 12000ms and preserves timeout errors', async (t) => {
+test('ensure_daemon uses 25000ms native messaging timeout while status uses 12000ms and preserves timeout errors', async (t) => {
   let lateEnsureCallback = null;
   const h = createHarness({
     autoBootOnline: false,
@@ -1226,7 +1226,7 @@ test('ensure_daemon uses 20000ms native messaging timeout while status uses 1200
   const origSetTimeout = h.ctx.setTimeout;
   h.ctx.setTimeout = (fn, ms, ...args) => {
     recordedTimeouts.push(ms);
-    if (ms === 20000) {
+    if (ms === 25000) {
       queueMicrotask(() => fn(...args));
       return 0;
     }
@@ -1243,7 +1243,7 @@ test('ensure_daemon uses 20000ms native messaging timeout while status uses 1200
   assert.equal(ensureRes.resp.nativeHostMissing, false);
   assert.equal(ensureRes.resp.error, 'Native messaging timed out');
   assert.equal(h.calls.nativeMessages.at(-1).payload.action, 'ensure_daemon');
-  assert.ok(recordedTimeouts.includes(20000));
+  assert.ok(recordedTimeouts.includes(25000));
   assert.equal(h.eval('startDaemonPromises.size'), 0);
   assert.equal(h.eval('startingDaemon'), false);
 
