@@ -1,6 +1,8 @@
 const DEFAULT_DAEMON_URL = 'http://127.0.0.1:6888';
 const NATIVE_HOST_NAME = 'com.velox.dlm';
 const AUTO_START_RETRY_COOLDOWN_MS = 15000;
+const NATIVE_MESSAGE_TIMEOUT_MS = 12000;
+const NATIVE_ENSURE_DAEMON_TIMEOUT_MS = 20000;
 const DAEMON_REQUEST_TIMEOUT_MS = 8000;
 const DETERMINING_FILENAME_FALLBACK_MS = 1200;
 const HANDOFF_PENDING_TTL_MS = 45000;
@@ -327,7 +329,10 @@ function isNativeHostMissingError(errMsg) {
   );
 }
 
-function sendNativeMessage(payload, timeoutMs = 12000) {
+function sendNativeMessage(
+  payload,
+  timeoutMs = (payload?.action === 'ensure_daemon' ? NATIVE_ENSURE_DAEMON_TIMEOUT_MS : NATIVE_MESSAGE_TIMEOUT_MS)
+) {
   return new Promise((resolve, reject) => {
     let settled = false;
     const timer = setTimeout(() => {
@@ -408,13 +413,17 @@ async function ensureDaemonRunning({ force = false, startIfNeeded = true, reason
       updateBadge();
       lastAutoStartAttemptAt = Date.now();
 
+      const action = mayStart ? 'ensure_daemon' : 'status';
       let resp;
       try {
-        resp = await sendNativeMessage({
-          action: mayStart ? 'ensure_daemon' : 'status',
-          host: target.host,
-          port: target.port,
-        });
+        resp = await sendNativeMessage(
+          {
+            action,
+            host: target.host,
+            port: target.port,
+          },
+          mayStart ? NATIVE_ENSURE_DAEMON_TIMEOUT_MS : NATIVE_MESSAGE_TIMEOUT_MS
+        );
       } catch (err) {
         const error = sanitizeErrorMessage(err);
         const nativeHostMissing = isNativeHostMissingError(error);

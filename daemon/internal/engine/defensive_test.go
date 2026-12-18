@@ -478,7 +478,11 @@ func TestCredentialHeadersNotPersistedOrLeakedAndLegacyMigration(t *testing.T) {
 		t.Fatalf("NewManager on corrupt state failed: %v", err)
 	}
 	mgrCorrupt.Shutdown()
-	checkPrivateMode(t, corruptPath+".corrupt", 0600)
+	backups, err := filepath.Glob(corruptPath + ".corrupt.*")
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("expected one timestamped corrupt backup, got %v (err=%v)", backups, err)
+	}
+	checkPrivateMode(t, backups[0], 0600)
 }
 
 func TestCrossOriginRefreshClearsCredentials(t *testing.T) {

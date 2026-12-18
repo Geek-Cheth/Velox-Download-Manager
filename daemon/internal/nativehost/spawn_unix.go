@@ -8,7 +8,7 @@ import (
 	"syscall"
 )
 
-func spawnDetachedDaemon(bin string, args []string, logFile *os.File) (pid int, earlyExitCh <-chan error, err error) {
+func spawnDetachedDaemon(bin string, args []string, logFile *os.File, _ <-chan struct{}) (pid int, earlyExitCh <-chan error, err error) {
 	cmd := exec.Command(bin, args...)
 	cmd.Stdin = nil
 	cmd.Stdout = logFile

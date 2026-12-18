@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   One-time Native Messaging registration for Velox Download Manager (Windows).
@@ -14,10 +14,22 @@
   Print current registration status.
 
 .PARAMETER ExtensionId
-  Allow-list a custom extension ID (forwarded as --extension-id).
+  Allow-list a custom extension ID or comma-separated IDs (forwarded as --extension-id).
 
 .PARAMETER Binary
   Path to the dlm binary to register (forwarded as --binary).
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -ExtensionId jjdlcohoegcambfgdihjfgjkhlfejokk
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Status
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Uninstall
 #>
 [CmdletBinding()]
 param(
@@ -28,6 +40,32 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($Uninstall -and $Status) {
+    Write-Error "Cannot specify both -Uninstall and -Status."
+    exit 1
+}
+
+$NormalizedExtensionId = $null
+if ($PSBoundParameters.ContainsKey("ExtensionId")) {
+    $validIds = @()
+    foreach ($part in ($ExtensionId -split ",")) {
+        $trimmed = $part.Trim()
+        if ([string]::IsNullOrEmpty($trimmed)) {
+            continue
+        }
+        if ($trimmed -cnotmatch '^[a-p]{32}$') {
+            Write-Error "Invalid extension ID '$trimmed'. Expected a 32-character lowercase Chrome extension ID using characters a-p (or a comma-separated list of IDs)."
+            exit 1
+        }
+        $validIds += $trimmed
+    }
+    if ($validIds.Count -eq 0) {
+        Write-Error "Invalid -ExtensionId: expected at least one 32-character lowercase Chrome extension ID using characters a-p."
+        exit 1
+    }
+    $NormalizedExtensionId = $validIds -join ","
+}
 
 $RootDir = Split-Path -Parent $PSScriptRoot
 $DefaultBinary = Join-Path $RootDir "dist\dlm-windows-amd64.exe"
@@ -47,8 +85,13 @@ Binary not found: $BinaryPath
 Download dlm-windows-amd64.exe from the release page and place it in dist:
   https://github.com/Geek-Cheth/Velox-Download-Manager/releases/latest
 
+Or build from PowerShell (requires Go 1.22+):
+  Push-Location "$RootDir\daemon"
+  go build -trimpath -ldflags="-s -w" -o "..\dist\dlm-windows-amd64.exe" .\cmd\dlm
+  Pop-Location
+
 Then re-run:
-  .\scripts\install.ps1
+  powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 "@
     exit 1
 }
@@ -62,8 +105,8 @@ if ($Uninstall) {
 }
 
 $argsList = @($mode)
-if (-not [string]::IsNullOrWhiteSpace($ExtensionId)) {
-    $argsList += @("--extension-id", $ExtensionId)
+if ($null -ne $NormalizedExtensionId) {
+    $argsList += @("--extension-id", $NormalizedExtensionId)
 }
 if ($BinaryExplicit) {
     $argsList += @("--binary", $BinaryPath)

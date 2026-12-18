@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // DownloadStatus represents the lifecycle state of a download task.
@@ -361,21 +363,65 @@ func SanitizeFilename(name string) string {
 	if idx := strings.LastIndex(name, "/"); idx >= 0 {
 		name = name[idx+1:]
 	}
-	replacer := strings.NewReplacer(
-		"<", "_",
-		">", "_",
-		":", "_",
-		"\"", "_",
-		"/", "_",
-		"\\", "_",
-		"|", "_",
-		"?", "_",
-		"*", "_",
-	)
-	name = replacer.Replace(name)
+	name = strings.Map(func(r rune) rune {
+		switch {
+		case r < 0x20 || r == 0x7f:
+			return -1
+		case strings.ContainsRune(`<>:"/\|?*`, r):
+			return '_'
+		}
+		return r
+	}, name)
 	name = strings.Trim(name, " .")
-	if name == "" || name == "." || name == ".." {
+	if name == "" {
 		return "download"
 	}
+
+	// Leave room for a collision suffix and .dlmpart on NTFS. A non-BMP
+	// rune occupies two UTF-16 units and must never be split.
+	const limit = 200
+	name = truncateFilename(name, limit)
+	stem, _, _ := strings.Cut(name, ".")
+	switch strings.ToUpper(strings.TrimSpace(stem)) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return truncateFilename("_"+name, limit)
+	}
 	return name
+}
+
+func truncateFilename(name string, limit int) string {
+	if len(name) <= limit {
+		return name
+	}
+	ext := filepath.Ext(name)
+	if len(ext) > 33 || utf8.RuneCountInString(ext) > 33 { // dot and up to 32 bytes/characters
+		ext = ""
+	}
+	base := strings.TrimSuffix(name, ext)
+	remUTF16 := limit - len(utf16.Encode([]rune(ext)))
+	remBytes := limit - len(ext)
+	cut := len(base)
+	for i, r := range base {
+		u16 := 1
+		if r > 0xffff {
+			u16 = 2
+		}
+		b := utf8.RuneLen(r)
+		if remUTF16-u16 < 0 || remBytes-b < 0 {
+			cut = i
+			break
+		}
+		remUTF16 -= u16
+		remBytes -= b
+	}
+	if cut == len(base) {
+		return name
+	}
+	trimmed := strings.TrimRight(base[:cut], " .")
+	if trimmed == "" {
+		return "download" + ext
+	}
+	return trimmed + ext
 }

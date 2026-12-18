@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-
 	"net"
 	"net/http"
 	"os"
@@ -261,7 +260,7 @@ func handleEnsureDaemon(stdout io.Writer, cfg Config, req Request) error {
 	}
 
 	lockPath := filepath.Join(cfg.ConfigDir, "daemon-start.lock")
-	lock, err := AcquireFileLock(lockPath)
+	lock, err := AcquireFileLockTimeout(lockPath, 11*time.Second)
 	if err != nil {
 		return writeErr(stdout, "failed to acquire start lock: "+err.Error(), "")
 	}
@@ -289,32 +288,46 @@ func handleEnsureDaemon(stdout io.Writer, cfg Config, req Request) error {
 		"--port", portStr,
 		"--config", cfg.ConfigDir,
 	}
-	pid, earlyExitCh, err := spawnDetachedDaemon(bin, args, daemonLog)
+	// Include the WMI fallback in the startup budget (up to 8s of 12s).
+	deadline := time.Now().Add(12 * time.Second)
+	watchDone := make(chan struct{})
+	defer close(watchDone)
+	pid, earlyExitCh, err := spawnDetachedDaemon(bin, args, daemonLog, watchDone)
 	_ = daemonLog.Close()
 	if err != nil {
 		return writeErr(stdout, "failed to start daemon: "+err.Error(), readLogTail(daemonLogPath, 512))
 	}
 
-	deadline := time.Now().Add(10 * time.Second)
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
+		var exitErr error
+		exited := false
 		select {
-		case <-earlyExitCh:
-			token, _ = readAPIToken(cfg.ConfigDir)
-			if healthy, _ := CheckDaemonHealth(url, token, 300*time.Millisecond); healthy {
+		case exitErr = <-earlyExitCh:
+			exited = true
+		case <-ticker.C:
+		}
+
+		token, _ = readAPIToken(cfg.ConfigDir)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return writeErr(stdout, "timed out waiting for daemon to become healthy", readLogTail(daemonLogPath, 512))
+		}
+		// Another daemon may have won the lifecycle lock while this one exited.
+		if healthy, _ := CheckDaemonHealth(url, token, min(300*time.Millisecond, remaining)); healthy {
+			if exited {
 				return statusResponse("already_running", token, 0)
 			}
-			return writeErr(stdout, "daemon exited before becoming healthy", readLogTail(daemonLogPath, 512))
-		case <-ticker.C:
-			token, _ = readAPIToken(cfg.ConfigDir)
-			if healthy, _ := CheckDaemonHealth(url, token, 300*time.Millisecond); healthy {
-				return statusResponse("started", token, pid)
+			return statusResponse("started", token, pid)
+		}
+		if exited {
+			msg := "daemon exited before becoming healthy"
+			if exitErr != nil {
+				msg += ": " + exitErr.Error()
 			}
-			if time.Now().After(deadline) {
-				return writeErr(stdout, "timed out waiting for daemon to become healthy", readLogTail(daemonLogPath, 512))
-			}
+			return writeErr(stdout, msg, readLogTail(daemonLogPath, 512))
 		}
 	}
 }

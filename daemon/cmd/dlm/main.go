@@ -11,10 +11,8 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"syscall"
 	"time"
@@ -24,19 +22,34 @@ import (
 	"dlm/internal/server"
 )
 
-func openBrowser(url string) {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
-	case "darwin":
-		cmd = exec.Command("open", url)
-	default:
-		cmd = exec.Command("xdg-open", url)
+func normalizePath(p string) string {
+	if p == "" {
+		return ""
 	}
-	if err := cmd.Start(); err == nil {
-		go cmd.Wait()
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
 	}
+	return filepath.Clean(abs)
+}
+
+func setupLogFile(path string) (func(), error) {
+	logPath := normalizePath(path)
+	if parent := filepath.Dir(logPath); parent != "" && parent != "." {
+		if err := os.MkdirAll(parent, 0755); err != nil {
+			return nil, err
+		}
+	}
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return nil, err
+	}
+	prevOut := log.Writer()
+	log.SetOutput(f)
+	return func() {
+		log.SetOutput(prevOut)
+		_ = f.Close()
+	}, nil
 }
 
 func defaultDirs() (configDir, downloadDir string) {
@@ -45,8 +58,7 @@ func defaultDirs() (configDir, downloadDir string) {
 		home, _ := os.UserHomeDir()
 		baseCfg = filepath.Join(home, ".config")
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(baseCfg, "velox-dm"), filepath.Join(home, "Downloads")
+	return filepath.Join(baseCfg, "velox-dm"), defaultDownloadDir()
 }
 
 func printJSON(v any) {
@@ -230,7 +242,13 @@ func main() {
 	statusFlag := flag.Bool("status", false, "Show native messaging host install status")
 	extensionID := flag.String("extension-id", "", "Extra Chrome extension ID(s), comma-separated")
 	binaryPath := flag.String("binary", "", "Binary path to embed in native host manifest")
+	logFile := flag.String("log-file", "", "Optional log file path for daemon logging")
 	flag.Parse()
+
+	*configDir = normalizePath(*configDir)
+	if *dir != "" {
+		*dir = normalizePath(*dir)
+	}
 
 	explicitEndpoint := false
 	flag.Visit(func(f *flag.Flag) {
@@ -281,6 +299,14 @@ func main() {
 		return
 	}
 
+	if *logFile != "" {
+		closeLog, err := setupLogFile(*logFile)
+		if err != nil {
+			log.Fatalf("failed to open log file: %v", err)
+		}
+		defer closeLog()
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -290,7 +316,7 @@ func main() {
 		downloadDir:      *dir,
 		defaultDownload:  defDl,
 		configDir:        *configDir,
-		openUI:           *openUI,
+		openUI:           *openUI || launchedByDoubleClick(),
 		explicitEndpoint: explicitEndpoint,
 	}
 	if err := runDaemon(ctx, opts, openBrowser); err != nil {

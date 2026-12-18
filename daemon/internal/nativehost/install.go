@@ -49,29 +49,55 @@ var extensionIDRe = regexp.MustCompile(`^[a-p]{32}$`)
 // ParseExtensionIDs always includes DefaultExtensionID, then extras (comma-separated
 // values in ExtraExtensionIDs are expanded). Invalid IDs are skipped. Order is preserved; duplicates removed.
 func ParseExtensionIDs(extras []string) []string {
-	out := make([]string, 0, 1+len(extras))
-	seen := make(map[string]struct{})
-	add := func(id string) {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			return
+	ids, _ := parseExtensionIDs(extras, false)
+	return ids
+}
+
+// ValidateExtensionIDs expands and deduplicates IDs, rejecting typos in CLI input.
+func ValidateExtensionIDs(extras []string) ([]string, error) {
+	return parseExtensionIDs(extras, true)
+}
+
+func parseExtensionIDs(extras []string, strict bool) ([]string, error) {
+	ids := []string{DefaultExtensionID}
+	seen := map[string]bool{DefaultExtensionID: true}
+	for _, extra := range extras {
+		for _, part := range strings.Split(extra, ",") {
+			id := strings.TrimSpace(part)
+			if id == "" || seen[id] {
+				continue
+			}
+			if !extensionIDRe.MatchString(id) {
+				if strict {
+					return nil, fmt.Errorf("invalid --extension-id %q: expected 32 letters from a to p", id)
+				}
+				continue
+			}
+			seen[id] = true
+			ids = append(ids, id)
 		}
-		if !extensionIDRe.MatchString(id) {
-			return
-		}
-		if _, ok := seen[id]; ok {
-			return
-		}
-		seen[id] = struct{}{}
-		out = append(out, id)
 	}
-	add(DefaultExtensionID)
-	for _, e := range extras {
-		for _, part := range strings.Split(e, ",") {
-			add(part)
+	return ids, nil
+}
+
+// Missing registrations are allowed, but a broken one needs attention even
+// when another browser works.
+func statusResult(browsers []BrowserStatus, requireRegistration bool) InstallResult {
+	result := InstallResult{HostName: HostName, Browsers: browsers}
+	for _, st := range browsers {
+		if st.Error != "" {
+			result.OK = false
+			result.Error = st.Browser + ": " + st.Error
+			return result
+		}
+		if st.Installed && (!requireRegistration || st.Registered) {
+			result.OK = true
 		}
 	}
-	return out
+	if !result.OK {
+		result.Error = "no working Velox browser registration found"
+	}
+	return result
 }
 
 // BuildManifest creates a Chrome native messaging host manifest.
@@ -96,6 +122,14 @@ func marshalManifest(m Manifest) ([]byte, error) {
 // A manifest left behind after moving the app does not constitute a working
 // installation. Check the desktop executable and each requested browser ID.
 func manifestStatus(path string, opts InstallOptions) (bool, string) {
+	ids, err := ValidateExtensionIDs(opts.ExtraExtensionIDs)
+	if err != nil {
+		return false, err.Error()
+	}
+	return manifestStatusForIDs(path, ids)
+}
+
+func manifestStatusForIDs(path string, ids []string) (bool, string) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return false, ""
@@ -113,7 +147,7 @@ func manifestStatus(path string, opts InstallOptions) (bool, string) {
 	if _, err := resolveBinary(Config{BinaryPath: m.Path}); err != nil {
 		return false, err.Error()
 	}
-	for _, id := range ParseExtensionIDs(opts.ExtraExtensionIDs) {
+	for _, id := range ids {
 		if !slices.Contains(m.AllowedOrigins, "chrome-extension://"+id+"/") {
 			return false, "extension not registered: " + id
 		}

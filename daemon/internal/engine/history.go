@@ -1,7 +1,5 @@
 package engine
 
-import "os"
-
 // Summary is the lightweight status needed before a browser handoff. It does
 // not copy task URLs, request headers or segment lists from the user's history.
 func (m *Manager) Summary() StateSnapshot {
@@ -51,7 +49,7 @@ func (m *Manager) ClearFinished() int {
 	m.mu.Unlock()
 
 	for _, path := range partials {
-		_ = os.Remove(path)
+		removeBestEffort(path)
 	}
 	if removed != 0 {
 		m.saveState()

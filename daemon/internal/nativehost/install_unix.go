@@ -85,6 +85,10 @@ func manifestFileName() string {
 
 // Install writes native messaging host manifests for supported browsers.
 func Install(opts InstallOptions) InstallResult {
+	ids, err := ValidateExtensionIDs(opts.ExtraExtensionIDs)
+	if err != nil {
+		return InstallResult{OK: false, HostName: HostName, Error: err.Error()}
+	}
 	home, err := resolveHome(opts)
 	if err != nil {
 		return InstallResult{OK: false, HostName: HostName, Error: err.Error()}
@@ -93,7 +97,6 @@ func Install(opts InstallOptions) InstallResult {
 	if err != nil {
 		return InstallResult{OK: false, HostName: HostName, Error: err.Error()}
 	}
-	ids := ParseExtensionIDs(opts.ExtraExtensionIDs)
 	manifest := BuildManifest(bin, ids)
 	payload, err := marshalManifest(manifest)
 	if err != nil {
@@ -120,15 +123,7 @@ func Install(opts InstallOptions) InstallResult {
 			browsers = append(browsers, st)
 			continue
 		}
-		tmpPath := dest + ".tmp"
-		if err := os.WriteFile(tmpPath, payload, 0644); err != nil {
-			st.Error = err.Error()
-			ok = false
-			browsers = append(browsers, st)
-			continue
-		}
-		if err := os.Rename(tmpPath, dest); err != nil {
-			_ = os.Remove(tmpPath)
+		if err := writeFileAtomic(dest, payload); err != nil {
 			st.Error = err.Error()
 			ok = false
 			browsers = append(browsers, st)
@@ -155,16 +150,10 @@ func Uninstall(opts InstallOptions) InstallResult {
 		dest := filepath.Join(parent, "NativeMessagingHosts", manifestFileName())
 		st := BrowserStatus{Browser: t.Name, Manifest: dest}
 
-		if _, err := os.Stat(dest); err != nil {
+		if err := os.Remove(dest); err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
-			st.Error = err.Error()
-			ok = false
-			browsers = append(browsers, st)
-			continue
-		}
-		if err := os.Remove(dest); err != nil {
 			st.Error = err.Error()
 			ok = false
 			browsers = append(browsers, st)
@@ -179,6 +168,10 @@ func Uninstall(opts InstallOptions) InstallResult {
 
 // Status reports which browser manifests are currently installed.
 func Status(opts InstallOptions) InstallResult {
+	ids, err := ValidateExtensionIDs(opts.ExtraExtensionIDs)
+	if err != nil {
+		return InstallResult{OK: false, HostName: HostName, Error: err.Error()}
+	}
 	home, err := resolveHome(opts)
 	if err != nil {
 		return InstallResult{OK: false, HostName: HostName, Error: err.Error()}
@@ -196,9 +189,9 @@ func Status(opts InstallOptions) InstallResult {
 			}
 		}
 
-		st.Installed, st.Error = manifestStatus(dest, opts)
+		st.Installed, st.Error = manifestStatusForIDs(dest, ids)
 		browsers = append(browsers, st)
 	}
 
-	return InstallResult{OK: true, HostName: HostName, Browsers: browsers}
+	return statusResult(browsers, false)
 }

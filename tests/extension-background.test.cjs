@@ -1146,3 +1146,107 @@ test('page recovery context never overrides browser referrer privacy', async t =
     assert.equal(result.pageUrl, source.pageUrl);
   }
 });
+
+test('extractBaseFilename and download handoff strip Windows backslash and mixed paths', async (t) => {
+  let postedBody = null;
+  const h = createHarness({
+    tabs: { 60: { url: 'https://downloads.example.org/win' } },
+    fetchImpl: async (url, options) => {
+      if (String(url).endsWith('/api/health')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            name: 'Velox Download Manager',
+            awaitRefresh: { active: false },
+            settings: { interceptEnabled: true, minInterceptSizeKb: 0 },
+          }),
+        };
+      }
+      if (String(url).endsWith('/api/downloads') && options.method === 'POST') {
+        postedBody = JSON.parse(options.body);
+        return { ok: true, status: 201, json: async () => ({ task: { id: 'win-1' }, refreshed: false }) };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    },
+  });
+  t.after(h.cleanup);
+
+  await flushMicrotasks();
+
+  assert.equal(h.eval(`extractBaseFilename('C:\\\\Users\\\\Alice\\\\Downloads\\\\archive.zip')`), 'archive.zip');
+  assert.equal(h.eval(`extractBaseFilename('sub\\\\dir\\\\setup.exe')`), 'setup.exe');
+  assert.equal(h.eval(`extractBaseFilename('C:\\\\Users/Alice\\\\Downloads/mixed.iso')`), 'mixed.iso');
+  assert.equal(h.eval(`extractBaseFilename('C:\\\\Users\\\\Alice\\\\Downloads\\\\')`), '');
+  assert.equal(h.eval(`extractBaseFilename('C:\\\\Users\\\\Alice\\\\Downloads/')`), '');
+
+  let suggestCount = 0;
+  const item = {
+    id: 606,
+    url: 'https://cdn.example.org/win/setup.exe',
+    filename: 'C:\\Users\\Alice\\Downloads\\setup.exe',
+    tabId: 60,
+    state: 'in_progress',
+    startTime: new Date().toISOString(),
+  };
+  assert.equal(h.listeners.downloadsDeterminingFilename[0](item, () => suggestCount++), true);
+  await flushMicrotasks(10);
+
+  assert.equal(suggestCount, 1);
+  assert.equal(postedBody.filename, 'setup.exe');
+  assert.deepEqual(h.calls.cancel, [606]);
+});
+
+test('ensure_daemon uses 20000ms native messaging timeout while status uses 12000ms and preserves timeout errors', async (t) => {
+  let lateEnsureCallback = null;
+  const h = createHarness({
+    autoBootOnline: false,
+    initialLocalStorage: { autoStartEnabled: false },
+    fetchImpl: async (url) => {
+      if (String(url).endsWith('/api/health')) {
+        throw new Error('ECONNREFUSED');
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    },
+    sendNativeMessageImpl: (host, payload, cb) => {
+      if (payload.action === 'status') {
+        queueMicrotask(() => cb(nativeResponse('status', false)));
+        return;
+      }
+      // Leave ensure_daemon unanswered so the native messaging timeout fires.
+      lateEnsureCallback = cb;
+    },
+  });
+  t.after(h.cleanup);
+
+  await flushMicrotasks();
+
+  const recordedTimeouts = [];
+  const origSetTimeout = h.ctx.setTimeout;
+  h.ctx.setTimeout = (fn, ms, ...args) => {
+    recordedTimeouts.push(ms);
+    if (ms === 20000) {
+      queueMicrotask(() => fn(...args));
+      return 0;
+    }
+    return origSetTimeout(fn, ms, ...args);
+  };
+
+  const statusRes = await h.sendRuntimeMessage({ type: 'ensure_daemon', force: false });
+  assert.equal(statusRes.resp.ok, false);
+  assert.equal(h.calls.nativeMessages.at(-1).payload.action, 'status');
+  assert.ok(recordedTimeouts.includes(12000));
+
+  const ensureRes = await h.sendRuntimeMessage({ type: 'ensure_daemon', force: true });
+  assert.equal(ensureRes.resp.ok, false);
+  assert.equal(ensureRes.resp.nativeHostMissing, false);
+  assert.equal(ensureRes.resp.error, 'Native messaging timed out');
+  assert.equal(h.calls.nativeMessages.at(-1).payload.action, 'ensure_daemon');
+  assert.ok(recordedTimeouts.includes(20000));
+  assert.equal(h.eval('startDaemonPromises.size'), 0);
+  assert.equal(h.eval('startingDaemon'), false);
+
+  // A late native callback after timeout settles must be ignored cleanly.
+  assert.doesNotThrow(() => lateEnsureCallback(nativeResponse('ensure_daemon')));
+});

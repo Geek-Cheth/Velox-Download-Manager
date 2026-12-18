@@ -351,12 +351,12 @@
     setOnline(false);
     if (result) hostMissing = Boolean(result.nativeHostMissing);
     const missing = hostMissing;
-    const supported = !platform || (['win', 'linux'].includes(platform.os) && platform.arch === 'x86-64');
+    const supported = !platform || (platform.os === 'win' && ['x86-64', 'arm64'].includes(platform.arch)) || (platform.os === 'linux' && platform.arch === 'x86-64');
     el.offlineSetupHint.hidden = !missing || !supported;
     el.startDaemonBtn.hidden = el.connectForm.hidden = !supported;
     if (!supported) {
       text(el.offlineTitle, 'Desktop app unavailable');
-      text(el.offlineDesc, 'Velox currently supports Windows and Linux on x64 computers. Your browser will handle downloads here.');
+      text(el.offlineDesc, 'Velox currently supports Windows (x64 and ARM64) and Linux (x64). Your browser will handle downloads here.');
       return;
     }
     text(el.offlineTitle, missing ? 'Set up Velox' : 'Velox is offline');

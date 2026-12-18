@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -293,11 +292,11 @@ func extractFilenameFromResponse(resp *http.Response, rawURL string) string {
 
 func filenameFromURL(rawURL string) string {
 	if u, err := url.Parse(rawURL); err == nil {
-		base := path.Base(u.Path)
+		base, err := url.PathUnescape(path.Base(u.EscapedPath()))
+		if err != nil {
+			base = path.Base(u.Path)
+		}
 		if base != "" && base != "/" && base != "." {
-			if decoded, err := url.PathUnescape(base); err == nil && decoded != "" {
-				return SanitizeFilename(decoded)
-			}
 			return SanitizeFilename(base)
 		}
 	}
@@ -410,7 +409,7 @@ func downloadSegment(
 	filename string,
 	startOffset int64,
 	endByte int64,
-	file *os.File,
+	file io.WriterAt,
 	limiter *rateLimiter,
 	readTimeout time.Duration,
 	onBytes func(n int64),
@@ -560,6 +559,9 @@ func downloadSegment(
 			written, writeErr := file.WriteAt(buf[:writeLen], cur)
 			if writeErr != nil {
 				onStatus(SegmentError, writeErr.Error())
+				if isDiskFullError(writeErr) {
+					return &errNonRetryable{err: writeErr}
+				}
 				return writeErr
 			}
 			if int64(written) > 0 {

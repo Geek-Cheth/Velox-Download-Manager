@@ -49,6 +49,17 @@ type Manager struct {
 	bodyReadTimeout time.Duration
 }
 
+func absolutePath(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve %q: %w", path, err)
+	}
+	return filepath.Clean(abs), nil
+}
+
 // NewManager initializes a Manager, restores persisted state from configDir, and starts background tracking.
 func NewManager(configDir, defaultDownloadDir string) (*Manager, error) {
 	if err := os.MkdirAll(configDir, 0700); err != nil {
@@ -61,6 +72,11 @@ func NewManager(configDir, defaultDownloadDir string) (*Manager, error) {
 	if defaultDownloadDir == "" {
 		home, _ := os.UserHomeDir()
 		defaultDownloadDir = filepath.Join(home, "Downloads")
+	}
+
+	defaultDownloadDir, err := absolutePath(defaultDownloadDir)
+	if err != nil {
+		return nil, err
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -168,14 +184,30 @@ func (m *Manager) loadState() (bool, error) {
 
 	var ps persistedState
 	if err := json.Unmarshal(data, &ps); err != nil {
-		// Preserve corrupt file backup (with private 0600 permissions) rather than crashing startup.
-		_ = os.Rename(m.statePath, m.statePath+".corrupt")
-		_ = os.Chmod(m.statePath+".corrupt", 0600)
+		// The source was secured above. Never overwrite an earlier backup,
+		// even if two corrupt states are discovered in the same second.
+		backup := fmt.Sprintf("%s.corrupt.%d", m.statePath, time.Now().Unix())
+		backupErr := renameExclusive(m.statePath, backup)
+		if errors.Is(backupErr, os.ErrExist) {
+			backup = fmt.Sprintf("%s.corrupt.%d", m.statePath, time.Now().UnixNano())
+			backupErr = renameExclusive(m.statePath, backup)
+		}
+		if backupErr != nil {
+			log.Printf("failed to back up corrupt Velox state to %q: %v", backup, backupErr)
+			// A subsequent save would destroy the only copy.
+			return false, fmt.Errorf("failed to preserve corrupt state: %w", backupErr)
+		}
 		return false, nil
 	}
 
+	migrated := false
 	if ps.Settings.DownloadDir != "" {
-		m.settings.DownloadDir = ps.Settings.DownloadDir
+		dir, err := absolutePath(ps.Settings.DownloadDir)
+		if err != nil {
+			return false, err
+		}
+		m.settings.DownloadDir = dir
+		migrated = dir != ps.Settings.DownloadDir
 	}
 	if ps.Settings.DefaultConnections >= 1 && ps.Settings.DefaultConnections <= 16 {
 		m.settings.DefaultConnections = ps.Settings.DefaultConnections
@@ -188,7 +220,6 @@ func (m *Manager) loadState() (bool, error) {
 		m.settings.MinInterceptSizeKB = ps.Settings.MinInterceptSizeKB
 	}
 
-	migrated := false
 	for _, t := range ps.Downloads {
 		if t == nil || t.ID == "" {
 			continue
@@ -196,6 +227,16 @@ func (m *Manager) loadState() (bool, error) {
 		if _, exists := m.tasks[t.ID]; exists {
 			migrated = true
 			continue
+		}
+		for _, path := range []*string{&t.SaveDir, &t.TempPath, &t.TargetPath} {
+			abs, err := absolutePath(*path)
+			if err != nil {
+				return false, err
+			}
+			if abs != *path {
+				*path = abs
+				migrated = true
+			}
 		}
 		if cleaned, changed := sanitizePublicHeaders(t.Headers); changed {
 			t.Headers = cleaned
@@ -306,7 +347,7 @@ func (m *Manager) persistState() error {
 	if err := tmpFile.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpPath, statePath)
+	return renameWithRetry(tmpPath, statePath)
 }
 
 func (m *Manager) speedLoop() {
@@ -431,9 +472,13 @@ func (m *Manager) GetSettings() Settings {
 
 // UpdateSettings updates settings and saves state.
 func (m *Manager) UpdateSettings(s Settings) (Settings, error) {
+	dir, err := absolutePath(strings.TrimSpace(s.DownloadDir))
+	if err != nil {
+		return Settings{}, err
+	}
 	m.mu.Lock()
-	if strings.TrimSpace(s.DownloadDir) != "" {
-		m.settings.DownloadDir = strings.TrimSpace(s.DownloadDir)
+	if dir != "" {
+		m.settings.DownloadDir = dir
 	}
 	if s.DefaultConnections >= 1 && s.DefaultConnections <= 16 {
 		m.settings.DefaultConnections = s.DefaultConnections
@@ -500,8 +545,11 @@ func (m *Manager) AddDownloadContext(ctx context.Context, req AddDownloadRequest
 		return t, true, err
 	}
 
+	saveDir, err := absolutePath(strings.TrimSpace(req.SaveDir))
+	if err != nil {
+		return nil, false, err
+	}
 	m.mu.Lock()
-	saveDir := strings.TrimSpace(req.SaveDir)
 	if saveDir == "" {
 		saveDir = m.settings.DownloadDir
 	}
@@ -777,10 +825,10 @@ func (m *Manager) Delete(id string, deleteFile bool) error {
 	tempPath, targetPath := task.TempPath, task.TargetPath
 	task.mu.Unlock()
 	if !completed && tempPath != "" {
-		_ = os.Remove(tempPath)
+		removeBestEffort(tempPath)
 	}
 	if completed && deleteFile && targetPath != "" {
-		_ = os.Remove(targetPath)
+		removeBestEffort(targetPath)
 	}
 
 	m.saveState()

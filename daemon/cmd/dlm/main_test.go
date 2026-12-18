@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -208,5 +209,72 @@ func TestExistingInstanceOpenAndNativeHostStartupPreserved(t *testing.T) {
 	wg.Wait()
 	if err := <-errCh; err != nil {
 		t.Fatalf("runDaemon returned error on shutdown: %v", err)
+	}
+}
+
+func TestDefaultDirs(t *testing.T) {
+	cfgDir, dlDir := defaultDirs()
+	if cfgDir == "" {
+		t.Fatal("defaultDirs returned empty configDir")
+	}
+	if dlDir == "" {
+		t.Fatal("defaultDirs returned empty downloadDir")
+	}
+	if filepath.Base(cfgDir) != "velox-dm" {
+		t.Fatalf("expected configDir base %q, got %q", "velox-dm", filepath.Base(cfgDir))
+	}
+}
+
+func TestNormalizePath(t *testing.T) {
+	if got := normalizePath(""); got != "" {
+		t.Fatalf("normalizePath(\"\") = %q, want empty string", got)
+	}
+
+	tmp := t.TempDir()
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd failed: %v", err)
+	}
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatalf("Chdir(%q) failed: %v", tmp, err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chdir(origWD)
+	})
+
+	got := normalizePath(filepath.Join("sub", "..", "cfg"))
+	want := filepath.Join(tmp, "cfg")
+	if !filepath.IsAbs(got) {
+		t.Fatalf("normalizePath returned non-absolute path: %q", got)
+	}
+	if got != want {
+		t.Fatalf("normalizePath = %q, want %q", got, want)
+	}
+}
+
+func TestSetupLogFile(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "nested", "logs", "daemon.log")
+
+	cleanup1, err := setupLogFile(logPath)
+	if err != nil {
+		t.Fatalf("setupLogFile first call failed: %v", err)
+	}
+	log.Print("first-entry")
+	cleanup1()
+
+	cleanup2, err := setupLogFile(logPath)
+	if err != nil {
+		t.Fatalf("setupLogFile append call failed: %v", err)
+	}
+	log.Print("second-entry")
+	cleanup2()
+
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(%q) failed: %v", logPath, err)
+	}
+	text := string(data)
+	if !strings.Contains(text, "first-entry") || !strings.Contains(text, "second-entry") {
+		t.Fatalf("log file missing expected entries, got: %q", text)
 	}
 }

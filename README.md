@@ -82,9 +82,11 @@ The [unpacked extension](extension/manifest.json) uses ID `jjdlcohoegcambfgdihjf
 ```
 
 ```powershell
-.\scripts\install.ps1 -ExtensionId <your-extension-id>
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -ExtensionId <your-extension-id>
 # or: .\dist\dlm-windows-amd64.exe --install --extension-id <your-extension-id>
 ```
+
+Default Windows PowerShell execution policy may block `.ps1` scripts unless run with `-ExecutionPolicy Bypass`; calling `.\dist\dlm-windows-amd64.exe --install` directly does not require it.
 
 Helper script options:
 

@@ -57,12 +57,19 @@ func isNonRetryableAttemptError(err error) bool {
 	if err == nil {
 		return false
 	}
+	if isDiskFullError(err) || errors.Is(err, os.ErrPermission) {
+		return true
+	}
+	if isTransientSharingError(err) {
+		return false
+	}
 	var nr *errNonRetryable
 	if errors.As(err, &nr) {
 		return true
 	}
 	var pe *os.PathError
-	return errors.As(err, &pe)
+	var le *os.LinkError
+	return errors.As(err, &pe) || errors.As(err, &le)
 }
 
 func formatRetryStatusMessage(attempt, maxRetries int, remaining time.Duration, causeText string) string {
@@ -141,30 +148,34 @@ func (t *DownloadTask) computeETALocked() int64 {
 	return eta
 }
 
-// openPartLocked reserves the name by creating the part itself. A pair of Stat
-// checks alone lets concurrent downloads open and truncate the same file.
-func (t *DownloadTask) openPartLocked() (*os.File, error) {
-	if t.TempPath != "" && t.TargetPath != "" {
-		f, err := os.OpenFile(t.TempPath, os.O_RDWR, 0)
-		if !errors.Is(err, os.ErrNotExist) {
-			return f, err
-		}
-	}
-	filename := t.Filename
+func numberedFilename(filename string, n int) string {
 	ext := filepath.Ext(filename)
 	base := strings.TrimSuffix(filename, ext)
 	if base == "" {
 		base = "download"
 	}
+	return fmt.Sprintf("%s (%d)%s", base, n, ext)
+}
 
+var errNoUniqueName = &errNonRetryable{err: errors.New("could not reserve a unique download filename")}
+
+// openPartLocked reserves the name by creating the part itself. A pair of Stat
+// checks alone lets concurrent downloads open and truncate the same file.
+func (t *DownloadTask) openPartLocked() (*os.File, error) {
+	if t.TempPath != "" && t.TargetPath != "" {
+		f, err := openWithRetry(t.TempPath, os.O_RDWR, 0)
+		if !errors.Is(err, os.ErrNotExist) {
+			return f, err
+		}
+	}
 	for i := 0; i < 10000; i++ {
-		candidateName := filename
+		candidateName := t.Filename
 		if i > 0 {
-			candidateName = fmt.Sprintf("%s (%d)%s", base, i, ext)
+			candidateName = numberedFilename(t.Filename, i)
 		}
 		tp := filepath.Join(t.SaveDir, candidateName)
 		tmp := tp + ".dlmpart"
-		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0644)
+		f, err := openWithRetry(tmp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0644)
 		if errors.Is(err, os.ErrExist) {
 			continue
 		}
@@ -181,36 +192,71 @@ func (t *DownloadTask) openPartLocked() (*os.File, error) {
 			return f, nil
 		}
 		f.Close()
-		if removeErr := os.Remove(tmp); removeErr != nil {
+		if removeErr := removeWithRetry(tmp); removeErr != nil {
 			return nil, removeErr
 		}
 		if err != nil {
 			return nil, err
 		}
 	}
-	return nil, errors.New("could not reserve a unique download filename")
+	return nil, errNoUniqueName
 }
 
-// Never replace a file created by someone else while the download was active.
+// A successful hard link commits the download. Cleanup can fail independently,
+// or a previous attempt may have committed before the daemon stopped.
 func publishPart(tempPath, targetPath string) error {
-	if err := os.Link(tempPath, targetPath); err == nil {
-		return os.Remove(tempPath)
-	} else if errors.Is(err, os.ErrExist) {
+	err := retryFSLock(func() error { return os.Link(tempPath, targetPath) })
+	if errors.Is(err, os.ErrExist) {
+		target, targetErr := os.Lstat(targetPath)
+		part, partErr := os.Lstat(tempPath)
+		if targetErr != nil || partErr != nil || !os.SameFile(target, part) {
+			return os.ErrExist
+		}
+	} else if err != nil {
+		if isTransientSharingError(err) || isDiskFullError(err) {
+			return err
+		}
+		// Filesystems such as exFAT do not support hard links.
+		return renameExclusive(tempPath, targetPath)
+	}
+	removeBestEffort(tempPath)
+	return nil
+}
+
+// The original part stays in place while we search. Another download's part
+// reserves its matching target, even when that target does not yet exist.
+func (t *DownloadTask) finalizeLocked() error {
+	if err := publishPart(t.TempPath, t.TargetPath); !errors.Is(err, os.ErrExist) {
 		return err
 	}
-	// Filesystems without hard links (e.g. exFAT): reserve the destination
-	// exclusively before replacing the empty reservation with our part.
-	reservation, err := os.OpenFile(targetPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
-	if err != nil {
-		return err
+	name := SanitizeFilename(t.OriginalFilename)
+	if name == "" {
+		name = t.Filename
 	}
-	if err = reservation.Close(); err == nil {
-		err = os.Rename(tempPath, targetPath)
+nextName:
+	for i := 1; i < 10000; i++ {
+		candidate := numberedFilename(name, i)
+		target := filepath.Join(t.SaveDir, candidate)
+		for _, path := range []string{target, target + ".dlmpart"} {
+			if _, err := os.Lstat(path); err == nil {
+				continue nextName
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		// publishPart claims the target exclusively, including if another
+		// process races us between checking the part and publishing.
+		if err := publishPart(t.TempPath, target); errors.Is(err, os.ErrExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		t.TargetPath = target
+		t.Filename = candidate
+		t.Category = InferCategory(candidate)
+		return nil
 	}
-	if err != nil {
-		_ = os.Remove(targetPath)
-	}
-	return err
+	return errNoUniqueName
 }
 
 // Validate the entire saved layout before preallocation can hide missing data.
@@ -488,6 +534,9 @@ func (m *Manager) runSingleAttempt(task *DownloadTask, ctx context.Context) atte
 	task.mu.Lock()
 	isResume := existingSegCount > 0 && task.TempPath != "" && (task.TotalSize > 0 || (refreshed && task.Downloaded > 0))
 	if isResume {
+		// Keep the recorded paths so a legacy name cannot orphan saved data.
+		task.Filename = SanitizeFilename(task.Filename)
+		task.Category = InferCategory(task.Filename)
 		var resumeBytes int64
 		if task.SupportsRange {
 			resumeBytes = task.Downloaded
@@ -525,16 +574,14 @@ func (m *Manager) runSingleAttempt(task *DownloadTask, ctx context.Context) atte
 
 	if err := os.MkdirAll(saveDir, 0755); err != nil {
 		task.mu.Unlock()
-		return attemptOutcome{kind: attemptError, err: &errNonRetryable{err: err}}
+		return attemptOutcome{kind: attemptError, err: err}
 	}
 	partFile, err := task.openPartLocked()
 	if err != nil {
 		task.mu.Unlock()
-		return attemptOutcome{kind: attemptError, err: &errNonRetryable{err: err}}
+		return attemptOutcome{kind: attemptError, err: err}
 	}
 
-	targetPath := task.TargetPath
-	tempPath := task.TempPath
 	totalSize := task.TotalSize
 	supportsRange := task.SupportsRange
 	finalFilename := task.Filename
@@ -543,7 +590,7 @@ func (m *Manager) runSingleAttempt(task *DownloadTask, ctx context.Context) atte
 	if err != nil {
 		partFile.Close()
 		task.mu.Unlock()
-		return attemptOutcome{kind: attemptError, err: &errNonRetryable{err: err}}
+		return attemptOutcome{kind: attemptError, err: err}
 	}
 	saved, valid := task.savedBytesLocked(fi.Size())
 	if !supportsRange || !isResume || !valid {
@@ -694,10 +741,10 @@ func (m *Manager) runSingleAttempt(task *DownloadTask, ctx context.Context) atte
 		if task.TotalSize < 0 || (task.TotalSize == 0 && task.Downloaded > 0) {
 			task.TotalSize = task.Downloaded
 		}
-		if err := publishPart(tempPath, targetPath); err != nil {
+		if err := task.finalizeLocked(); err != nil {
 			return attemptOutcome{
 				kind: attemptError,
-				err:  &errNonRetryable{err: fmt.Errorf("failed to finalize file: %w", err)},
+				err:  fmt.Errorf("failed to finalize file: %w", err),
 			}
 		}
 		now := time.Now()

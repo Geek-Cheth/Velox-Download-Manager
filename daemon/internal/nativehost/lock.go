@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -36,6 +37,22 @@ func TryAcquireFileLock(path string) (*FileLock, error) {
 	return openAndLockFile(path, false)
 }
 
+// AcquireFileLockTimeout tries immediately, then polls until the lock is free or the deadline expires.
+func AcquireFileLockTimeout(path string, timeout time.Duration) (*FileLock, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		lock, err := TryAcquireFileLock(path)
+		if !errors.Is(err, ErrFileLocked) {
+			return lock, err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, fmt.Errorf("timed out after %s waiting for lock %s: %w", timeout, path, os.ErrDeadlineExceeded)
+		}
+		time.Sleep(min(25*time.Millisecond, remaining))
+	}
+}
+
 // DaemonLockPath returns the lifecycle lock path for a daemon config directory.
 func DaemonLockPath(configDir string) string {
 	return filepath.Join(configDir, daemonLockFile)
@@ -46,19 +63,8 @@ func WriteDaemonURL(configDir, baseURL string) error {
 	if err := os.MkdirAll(configDir, 0700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(configDir, ".daemon-url-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.WriteString(strings.TrimSpace(baseURL) + "\n"); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), filepath.Join(configDir, daemonURLFile)); err != nil {
+	data := []byte(strings.TrimSpace(baseURL) + "\n")
+	if err := writeFileAtomic(filepath.Join(configDir, daemonURLFile), data); err != nil {
 		return fmt.Errorf("save daemon URL: %w", err)
 	}
 	return nil

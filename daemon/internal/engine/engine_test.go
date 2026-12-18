@@ -107,7 +107,10 @@ func TestMultiSegmentDownloadAndSHA256(t *testing.T) {
 		}
 		serveRangePayload(w, r, data, "sample-archive.bin")
 	}))
-	defer srv.Close()
+	defer func() {
+		srv.CloseClientConnections()
+		srv.Close()
+	}()
 
 	tmp := t.TempDir()
 	mgr, err := NewManager(filepath.Join(tmp, "cfg"), filepath.Join(tmp, "dl"))
@@ -160,7 +163,10 @@ func TestPauseResumeAndRestartPersistence(t *testing.T) {
 		}
 		serveRangePayload(w, r, data, "resumable.bin")
 	}))
-	defer srv.Close()
+	defer func() {
+		srv.CloseClientConnections()
+		srv.Close()
+	}()
 
 	tmp := t.TempDir()
 	cfgDir := filepath.Join(tmp, "cfg")
@@ -310,7 +316,10 @@ func TestExpiredLinkDetectionAndManualRefreshURL(t *testing.T) {
 		}
 		http.NotFound(w, r)
 	}))
-	defer srv.Close()
+	defer func() {
+		srv.CloseClientConnections()
+		srv.Close()
+	}()
 
 	tmp := t.TempDir()
 	mgr, err := NewManager(filepath.Join(tmp, "cfg"), filepath.Join(tmp, "dl"))
@@ -464,7 +473,10 @@ func TestSegmentChecksContentRangeBeforeWriting(t *testing.T) {
 				w.WriteHeader(http.StatusPartialContent)
 				fmt.Fprint(w, "abcd")
 			}))
-			defer srv.Close()
+			defer func() {
+				srv.CloseClientConnections()
+				srv.Close()
+			}()
 			f, err := os.CreateTemp(t.TempDir(), "*.dlmpart")
 			if err != nil {
 				t.Fatal(err)
@@ -536,7 +548,10 @@ func TestRefreshOfLegacyUnknownSizePartial(t *testing.T) {
 			http.Error(w, "wrong range", http.StatusBadRequest)
 		}
 	}))
-	defer replacement.Close()
+	defer func() {
+		replacement.CloseClientConnections()
+		replacement.Close()
+	}()
 	if _, err := mgr.RefreshURL(old.ID, RefreshURLRequest{URL: replacement.URL}); err != nil {
 		t.Fatal(err)
 	}
@@ -562,7 +577,10 @@ func TestSlowRefreshRespectsRequestAndCaptureCancellation(t *testing.T) {
 					serveRangePayload(w, r, []byte("content"), "file.bin")
 				}
 			}))
-			defer srv.Close()
+			defer func() {
+				srv.CloseClientConnections()
+				srv.Close()
+			}()
 			tmp := t.TempDir()
 			mgr, err := NewManager(filepath.Join(tmp, "cfg"), tmp)
 			if err != nil {
@@ -638,7 +656,10 @@ func TestAutoRecaptureAwaitRefreshRouting(t *testing.T) {
 		}
 		http.NotFound(w, r)
 	}))
-	defer srv.Close()
+	defer func() {
+		srv.CloseClientConnections()
+		srv.Close()
+	}()
 
 	tmp := t.TempDir()
 	mgr, err := NewManager(filepath.Join(tmp, "cfg"), filepath.Join(tmp, "dl"))
@@ -792,7 +813,10 @@ func TestPerTaskSpeedLimiter(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serveRangePayload(w, r, data, "throttled.bin")
 	}))
-	defer srv.Close()
+	defer func() {
+		srv.CloseClientConnections()
+		srv.Close()
+	}()
 
 	tmp := t.TempDir()
 	mgr, err := NewManager(filepath.Join(tmp, "cfg"), filepath.Join(tmp, "dl"))
@@ -835,7 +859,10 @@ func TestPerTaskSpeedLimiter(t *testing.T) {
 	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serveRangePayload(w, r, data2, "live-limit.bin")
 	}))
-	defer srv2.Close()
+	defer func() {
+		srv2.CloseClientConnections()
+		srv2.Close()
+	}()
 
 	task2, _, err := mgr.AddDownload(AddDownloadRequest{
 		URL:            srv2.URL + "/live",
@@ -934,7 +961,10 @@ func TestAutoResumeAndAutomaticLinkExpiryDetection(t *testing.T) {
 
 		serveRangePayload(w, r, data, "auto-resume.bin")
 	}))
-	defer srv.Close()
+	defer func() {
+		srv.CloseClientConnections()
+		srv.Close()
+	}()
 
 	tmp := t.TempDir()
 	mgr, err := NewManager(filepath.Join(tmp, "cfg"), filepath.Join(tmp, "dl"))
@@ -1045,7 +1075,10 @@ func TestAutoResumeAndAutomaticLinkExpiryDetection(t *testing.T) {
 		}
 		http.Error(w, "expired", http.StatusForbidden)
 	}))
-	defer srv2.Close()
+	defer func() {
+		srv2.CloseClientConnections()
+		srv2.Close()
+	}()
 
 	task2, _, err := mgr.AddDownload(AddDownloadRequest{
 		URL:         srv2.URL + "/expire-during-retry",
@@ -1092,7 +1125,10 @@ func TestAutoResumeAndAutomaticLinkExpiryDetection(t *testing.T) {
 		pauseReqs.Add(1)
 		http.Error(w, "temporary outage", http.StatusServiceUnavailable)
 	}))
-	defer srv3.Close()
+	defer func() {
+		srv3.CloseClientConnections()
+		srv3.Close()
+	}()
 
 	mgr.retrySchedule = []time.Duration{400 * time.Millisecond}
 	task3, _, err := mgr.AddDownload(AddDownloadRequest{
