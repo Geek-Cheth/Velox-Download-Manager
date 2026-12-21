@@ -1,0 +1,131 @@
+name: Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/windows-installer.yml
+      - installer/**
+      - dist/dlm-windows-amd64.exe
+      - extension/**
+      - LICENSE
+      - GO-LICENSE
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Locate or install Inno Setup 6
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "ISCC.exe not found after setup"
+          }
+          Write-Host "Using ISCC: $iscc"
+          "ISCC_PATH=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build Velox Windows installer
+        shell: pwsh
+        run: |
+          $version = (Get-Content extension/manifest.json -Raw | ConvertFrom-Json).version
+          if (-not $version) { throw "Could not determine version from extension/manifest.json" }
+          "VELOX_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+          & "$env:ISCC_PATH" "/DAppVersion=$version" "installer\velox.iss"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $installer = "dist\Velox-Setup-$version.exe"
+          if (-not (Test-Path $installer)) { throw "Missing installer output: $installer" }
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Velox-Setup-$version.exe" | Out-File -FilePath "$installer.sha256" -Encoding ascii
+          Write-Host "Built $installer ($hash)"
+
+      - name: Verify silent install, browser registration, upgrade stop and uninstall
+        shell: pwsh
+        run: |
+          $version = $env:VELOX_VERSION
+          $installer = (Resolve-Path "dist\Velox-Setup-$version.exe").ProviderPath
+          $installDir = Join-Path $env:LOCALAPPDATA "Programs\Velox"
+          $installedExe = Join-Path $installDir "dlm-windows-amd64.exe"
+          $extDir = Join-Path $installDir "extension"
+          $guideHtml = Join-Path $installDir "setup-extension.html"
+          $uninstaller = Join-Path $installDir "unins000.exe"
+
+          # 1. Silent install
+          $p = Start-Process -FilePath $installer -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer exited with code $($p.ExitCode)" }
+
+          if (-not (Test-Path $installedExe)) { throw "Installed binary missing: $installedExe" }
+          if (-not (Test-Path (Join-Path $extDir "manifest.json"))) { throw "Installed extension manifest missing" }
+          if (-not (Test-Path $guideHtml)) { throw "Guided setup HTML missing: $guideHtml" }
+
+          $guideContent = Get-Content $guideHtml -Raw
+          if ($guideContent.Contains("__VELOX_EXTENSION_DIR__")) {
+            throw "setup-extension.html still contains unsubstituted placeholder"
+          }
+          if (-not $guideContent.Contains($extDir)) {
+            throw "setup-extension.html does not contain installed extension path: $extDir"
+          }
+
+          # 2. Verify Native Messaging registration points to the installed permanent binary
+          $status = & $installedExe --status | ConvertFrom-Json
+          if (-not $status.ok) { throw "Installed --status reported ok=false" }
+          foreach ($browser in 'google-chrome','brave','microsoft-edge') {
+            $entry = $status.browsers | Where-Object browser -eq $browser
+            if (-not $entry.installed -or -not $entry.registered) {
+              throw "Browser $browser not properly registered after install"
+            }
+          }
+          $manifest = Get-Content "$env:APPDATA\velox-dm\com.velox.dlm.json" -Raw | ConvertFrom-Json
+          if ($manifest.path -ne $installedExe) {
+            throw "Manifest path '$($manifest.path)' does not match installed exe '$installedExe'"
+          }
+
+          # 3. Start daemon and verify silent uninstall stops it cleanly and removes registry + files
+          $daemon = Start-Process -FilePath $installedExe -ArgumentList "--port","16888" -WindowStyle Hidden -PassThru
+          Start-Sleep -Seconds 1
+          if ($daemon.HasExited) { throw "Test daemon exited prematurely" }
+
+          $u = Start-Process -FilePath $uninstaller -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "Uninstaller exited with code $($u.ExitCode)" }
+          Start-Sleep -Seconds 1
+
+          if (Get-Process -Id $daemon.Id -ErrorAction SilentlyContinue) {
+            throw "Daemon was still running after uninstall"
+          }
+          if (Test-Path $installedExe) {
+            throw "Installed binary was not removed by uninstaller"
+          }
+          if (Test-Path "HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.velox.dlm") {
+            throw "Chrome NativeMessagingHosts registry key was not removed by uninstaller"
+          }
+          Write-Host "Installer E2E verification passed!"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-installer
+          path: |
+            dist/Velox-Setup-*.exe
+            dist/Velox-Setup-*.exe.sha256
+          if-no-files-found: error
+          retention-days: 14

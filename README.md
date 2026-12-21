@@ -13,11 +13,23 @@ Velox runs on your computer. Drop a file link on the dashboard, or add the brows
 
 ## Get started
 
-Download the desktop app for your computer and put it in a permanent folder. No installer or administrator privileges are required.
+### Windows (recommended installer)
+
+Download **[Velox-Setup.exe](https://github.com/Geek-Cheth/Velox-Download-Manager/releases/latest)** from the latest release and run it. No administrator privileges or PowerShell commands are required.
+
+The installer automatically:
+- Installs Velox and the unpacked extension to a permanent per-user folder (`%LOCALAPPDATA%\Programs\Velox`), immune to OneDrive Desktop/Downloads moves.
+- Registers Chrome, Brave, and Edge Native Messaging (`com.velox.dlm`) automatically.
+- Adds Start Menu and Desktop shortcuts plus a clean Windows Settings → Installed Apps uninstaller.
+- Opens a guided browser setup page with 1-click copy buttons for adding the extension in Chrome or Brave.
+
+### Standalone executable (Windows & Linux)
+
+Prefer a portable single file? Download the desktop app for your computer and put it in a permanent folder. No installer or administrator privileges are required.
 
 | System | Download | Open the dashboard | Connect the browser once |
 | --- | --- | --- | --- |
-| Windows x64 | [Windows app](https://github.com/Geek-Cheth/Velox-Download-Manager/releases/latest/download/dlm-windows-amd64.exe) | `.\dlm-windows-amd64.exe --open` | `.\dlm-windows-amd64.exe --install` |
+| Windows x64 / ARM64 | [Windows app](https://github.com/Geek-Cheth/Velox-Download-Manager/releases/latest/download/dlm-windows-amd64.exe) | `.\dlm-windows-amd64.exe --open` | `.\dlm-windows-amd64.exe --install` |
 | Linux x64 | [Linux app](https://github.com/Geek-Cheth/Velox-Download-Manager/releases/latest/download/dlm-linux-amd64) | `./dlm-linux-amd64 --open` | `./dlm-linux-amd64 --install` |
 
 Open PowerShell or a terminal in that folder. On Linux, first run `chmod +x ./dlm-linux-amd64`. The Windows build is unsigned. Compare the file’s SHA-256 with [SHA256SUMS](https://github.com/Geek-Cheth/Velox-Download-Manager/releases/latest/download/SHA256SUMS) before running it. Use `Get-FileHash .\dlm-windows-amd64.exe` in PowerShell or `sha256sum ./dlm-linux-amd64` on Linux.

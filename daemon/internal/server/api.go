@@ -74,7 +74,7 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	health := map[string]any{"ok": true, "name": "Velox Download Manager", "version": "1.0.2"}
+	health := map[string]any{"ok": true, "name": "Velox Download Manager", "version": "1.0.3"}
 	// Native startup probes only need the daemon identity, even with a large history.
 	if r.URL.Query().Get("probe") != "1" {
 		snap := s.manager.Summary()

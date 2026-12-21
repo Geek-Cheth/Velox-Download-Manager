@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Connect Chrome or Brave — Velox Download Manager</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #0b0b0c;
+      --surface: #141416;
+      --surface-2: #1c1c20;
+      --border: #2a2a30;
+      --text: #f5f5f7;
+      --muted: #a1a1aa;
+      --accent: #ffffff;
+      --accent-text: #09090b;
+      --ok-bg: rgba(34, 197, 94, 0.12);
+      --ok-border: rgba(34, 197, 94, 0.35);
+      --ok-text: #86efac;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #fafafa;
+        --surface: #ffffff;
+        --surface-2: #f4f4f5;
+        --border: #e4e4e7;
+        --text: #09090b;
+        --muted: #52525b;
+        --accent: #09090b;
+        --accent-text: #ffffff;
+        --ok-bg: #f0fdf4;
+        --ok-border: #bbf7d0;
+        --ok-text: #166534;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      padding: 32px 16px 56px;
+    }
+    .wrap {
+      max-width: 680px;
+      margin: 0 auto;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+    .logo {
+      width: 44px;
+      height: 44px;
+      flex: 0 0 auto;
+    }
+    h1 {
+      font-size: 1.45rem;
+      margin: 0;
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      margin: 2px 0 0;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+    .banner {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: var(--ok-bg);
+      border: 1px solid var(--ok-border);
+      color: var(--ok-text);
+      font-size: 0.92rem;
+      font-weight: 500;
+      margin-bottom: 22px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 14px;
+    }
+    .step-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 8px;
+    }
+    .step-num {
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: var(--accent-text);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.82rem;
+      font-weight: 700;
+      flex: 0 0 auto;
+    }
+    h2 {
+      font-size: 1.02rem;
+      margin: 0;
+    }
+    p {
+      margin: 0 0 10px;
+      color: var(--muted);
+      font-size: 0.93rem;
+    }
+    p:last-child { margin-bottom: 0; }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-top: 10px;
+    }
+    .path-box {
+      display: flex;
+      gap: 8px;
+      align-items: stretch;
+      margin-top: 10px;
+    }
+    code.path {
+      flex: 1 1 auto;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
+      font-size: 0.88rem;
+      color: var(--text);
+      word-break: break-all;
+      user-select: all;
+    }
+    button, a.btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 8px 14px;
+      font: inherit;
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    button.primary, a.btn.primary {
+      background: var(--accent);
+      color: var(--accent-text);
+      border-color: var(--accent);
+    }
+    button:hover, a.btn:hover { opacity: 0.9; }
+    kbd {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.82rem;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .note {
+      margin-top: 20px;
+      font-size: 0.86rem;
+      color: var(--muted);
+      text-align: center;
+    }
+    .note a { color: var(--text); }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header>
+      <svg class="logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true">
+        <rect x="1" y="1" width="62" height="62" rx="15" fill="#fafafa" stroke="#aaa" stroke-width="2"/>
+        <path fill="#090909" d="M6 15h13l13 23 13-23h13L37 52H27zM26 15h12l-6 11z"/>
+      </svg>
+      <div>
+        <h1>Connect Velox to Chrome or Brave</h1>
+        <p class="subtitle">One quick browser step — everything else is already configured.</p>
+      </div>
+    </header>
+
+    <div class="banner" role="status">
+      <span>&#10003;</span>
+      <span>Velox is installed in a permanent folder and registered for Chrome, Brave, and Edge.</span>
+    </div>
+
+    <section class="card">
+      <div class="step-head">
+        <span class="step-num">1</span>
+        <h2>Open your browser's Extensions page</h2>
+      </div>
+      <p>Browsers don't allow installers to open internal extension pages directly. Copy the URL for your browser, paste it into the address bar, and press <kbd>Enter</kbd>.</p>
+      <div class="row">
+        <button type="button" class="primary" data-copy="chrome://extensions">Copy chrome://extensions</button>
+        <button type="button" data-copy="brave://extensions">Copy brave://extensions</button>
+        <button type="button" data-copy="edge://extensions">Copy edge://extensions</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="step-head">
+        <span class="step-num">2</span>
+        <h2>Turn on Developer mode and choose Load unpacked</h2>
+      </div>
+      <p>Toggle <strong>Developer mode</strong> in the top-right corner of the Extensions page, then select <strong>Load unpacked</strong>.</p>
+    </section>
+
+    <section class="card">
+      <div class="step-head">
+        <span class="step-num">3</span>
+        <h2>Select the installed Velox extension folder</h2>
+      </div>
+      <p>Copy this path, click the folder address bar (or press <kbd>Ctrl</kbd>+<kbd>L</kbd>), paste (<kbd>Ctrl</kbd>+<kbd>V</kbd>), press <kbd>Enter</kbd>, and choose <strong>Select Folder</strong>.</p>
+      <div class="path-box">
+        <code id="extPath" class="path">__VELOX_EXTENSION_DIR__</code>
+        <button type="button" class="primary" id="copyPathBtn">Copy path</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="step-head">
+        <span class="step-num">4</span>
+        <h2>Pin Velox and start downloading</h2>
+      </div>
+      <p>Click the extensions puzzle icon in your toolbar, pin <strong>Velox Download Manager</strong>, and click it. Velox starts automatically in the background whenever you open the popup, side panel, or dashboard.</p>
+      <p>Automatic browser download handling starts off on new installs — toggle <strong>Use Velox for browser downloads</strong> in the popup whenever you want Velox to capture downloads automatically.</p>
+    </section>
+
+    <p class="note">
+      Need this page again later? Open <strong>Start Menu &rarr; Velox Download Manager &rarr; Connect Chrome or Brave Extension</strong>.
+      <br />
+      <a href="https://github.com/Geek-Cheth/Velox-Download-Manager" target="_blank" rel="noreferrer">Velox on GitHub</a>
+    </p>
+  </main>
+
+  <script>
+    (function () {
+      function copyText(value) {
+        if (navigator.clipboard && window.isSecureContext) {
+          return navigator.clipboard.writeText(value).catch(function () {
+            return fallbackCopy(value);
+          });
+        }
+        return Promise.resolve(fallbackCopy(value));
+      }
+
+      function fallbackCopy(value) {
+        var ta = document.createElement('textarea');
+        ta.value = value;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        try {
+          document.execCommand('copy');
+        } finally {
+          document.body.removeChild(ta);
+        }
+      }
+
+      function flashButton(btn) {
+        var orig = btn.dataset.origText || btn.textContent;
+        btn.dataset.origText = orig;
+        btn.textContent = 'Copied!';
+        clearTimeout(btn._timer);
+        btn._timer = setTimeout(function () {
+          btn.textContent = orig;
+        }, 1600);
+      }
+
+      document.querySelectorAll('[data-copy]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          copyText(btn.getAttribute('data-copy')).then(function () {
+            flashButton(btn);
+          });
+        });
+      });
+
+      var copyPathBtn = document.getElementById('copyPathBtn');
+      var extPathEl = document.getElementById('extPath');
+      if (copyPathBtn && extPathEl) {
+        copyPathBtn.addEventListener('click', function () {
+          copyText(extPathEl.textContent.trim()).then(function () {
+            flashButton(copyPathBtn);
+          });
+        });
+      }
+    })();
+  </script>
+</body>
+</html>
