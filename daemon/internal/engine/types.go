@@ -49,36 +49,39 @@ type Segment struct {
 
 // DownloadTask represents a single managed download and its resumable metadata.
 type DownloadTask struct {
-	ID               string            `json:"id"`
-	URL              string            `json:"url"`
-	ExpectedURL      string            `json:"expectedUrl,omitempty"` // Download origin after redirects.
-	ETag             string            `json:"etag,omitempty"`        // Strong file version for range requests and resume.
-	PageURL          string            `json:"pageUrl,omitempty"`
-	Filename         string            `json:"filename"`
-	OriginalFilename string            `json:"originalFilename,omitempty"`
-	SaveDir          string            `json:"saveDir"`
-	TargetPath       string            `json:"targetPath"`
-	TempPath         string            `json:"tempPath"`
-	TotalSize        int64             `json:"totalSize"`
-	Downloaded       int64             `json:"downloaded"`
-	Speed            int64             `json:"speed"`
-	ETA              int64             `json:"eta"`
-	SupportsRange    bool              `json:"supportsRange"`
-	Connections      int               `json:"connections"`
-	SpeedLimitKBPS   int64             `json:"speedLimitKbps"`
-	Status           DownloadStatus    `json:"status"`
-	Error            string            `json:"error,omitempty"`
-	LastError        string            `json:"lastError,omitempty"`
-	RetryCount       int               `json:"retryCount"`
-	MaxRetries       int               `json:"maxRetries"`
-	NextRetryAt      *time.Time        `json:"nextRetryAt,omitempty"`
-	StatusCode       int               `json:"statusCode,omitempty"`
-	Headers          map[string]string `json:"headers,omitempty"`
-	Category         string            `json:"category"`
-	Segments         []*Segment        `json:"segments"`
-	CreatedAt        time.Time         `json:"createdAt"`
-	UpdatedAt        time.Time         `json:"updatedAt"`
-	CompletedAt      *time.Time        `json:"completedAt,omitempty"`
+	ID                   string            `json:"id"`
+	URL                  string            `json:"url"`
+	ExpectedURL          string            `json:"expectedUrl,omitempty"` // Download origin after redirects.
+	ETag                 string            `json:"etag,omitempty"`        // Strong file version for range requests and resume.
+	PageURL              string            `json:"pageUrl,omitempty"`
+	Filename             string            `json:"filename"`
+	OriginalFilename     string            `json:"originalFilename,omitempty"`
+	SaveDir              string            `json:"saveDir"`
+	TargetPath           string            `json:"targetPath"`
+	TempPath             string            `json:"tempPath"`
+	TotalSize            int64             `json:"totalSize"`
+	Downloaded           int64             `json:"downloaded"`
+	Speed                int64             `json:"speed"`
+	ETA                  int64             `json:"eta"`
+	SupportsRange        bool              `json:"supportsRange"`
+	Connections          int               `json:"connections"`
+	EffectiveConnections int               `json:"effectiveConnections,omitempty"`
+	ActiveConnections    int               `json:"activeConnections,omitempty"`
+	RecoveryReason       string            `json:"recoveryReason,omitempty"`
+	SpeedLimitKBPS       int64             `json:"speedLimitKbps"`
+	Status               DownloadStatus    `json:"status"`
+	Error                string            `json:"error,omitempty"`
+	LastError            string            `json:"lastError,omitempty"`
+	RetryCount           int               `json:"retryCount"`
+	MaxRetries           int               `json:"maxRetries"`
+	NextRetryAt          *time.Time        `json:"nextRetryAt,omitempty"`
+	StatusCode           int               `json:"statusCode,omitempty"`
+	Headers              map[string]string `json:"headers,omitempty"`
+	Category             string            `json:"category"`
+	Segments             []*Segment        `json:"segments"`
+	CreatedAt            time.Time         `json:"createdAt"`
+	UpdatedAt            time.Time         `json:"updatedAt"`
+	CompletedAt          *time.Time        `json:"completedAt,omitempty"`
 
 	mu            sync.Mutex
 	secretHeaders map[string]string
@@ -95,6 +98,7 @@ type DownloadTask struct {
 	runStartBytes int64
 	limiter       *rateLimiter
 	retryWakeCh   chan struct{}
+	connWakeCh    chan struct{}
 }
 
 func isCredentialHeader(canonicalKey string) bool {
@@ -228,32 +232,35 @@ func (t *DownloadTask) Clone() *DownloadTask {
 	defer t.mu.Unlock()
 
 	cp := &DownloadTask{
-		ID:               t.ID,
-		URL:              t.URL,
-		ExpectedURL:      t.ExpectedURL,
-		ETag:             t.ETag,
-		PageURL:          t.PageURL,
-		Filename:         t.Filename,
-		OriginalFilename: t.OriginalFilename,
-		SaveDir:          t.SaveDir,
-		TargetPath:       t.TargetPath,
-		TempPath:         t.TempPath,
-		TotalSize:        t.TotalSize,
-		Downloaded:       t.Downloaded,
-		Speed:            t.Speed,
-		ETA:              t.ETA,
-		SupportsRange:    t.SupportsRange,
-		Connections:      t.Connections,
-		SpeedLimitKBPS:   t.SpeedLimitKBPS,
-		Status:           t.Status,
-		Error:            t.Error,
-		LastError:        t.LastError,
-		RetryCount:       t.RetryCount,
-		MaxRetries:       t.MaxRetries,
-		StatusCode:       t.StatusCode,
-		Category:         t.Category,
-		CreatedAt:        t.CreatedAt,
-		UpdatedAt:        t.UpdatedAt,
+		ID:                   t.ID,
+		URL:                  t.URL,
+		ExpectedURL:          t.ExpectedURL,
+		ETag:                 t.ETag,
+		PageURL:              t.PageURL,
+		Filename:             t.Filename,
+		OriginalFilename:     t.OriginalFilename,
+		SaveDir:              t.SaveDir,
+		TargetPath:           t.TargetPath,
+		TempPath:             t.TempPath,
+		TotalSize:            t.TotalSize,
+		Downloaded:           t.Downloaded,
+		Speed:                t.Speed,
+		ETA:                  t.ETA,
+		SupportsRange:        t.SupportsRange,
+		Connections:          t.Connections,
+		EffectiveConnections: t.EffectiveConnections,
+		ActiveConnections:    t.ActiveConnections,
+		RecoveryReason:       t.RecoveryReason,
+		SpeedLimitKBPS:       t.SpeedLimitKBPS,
+		Status:               t.Status,
+		Error:                t.Error,
+		LastError:            t.LastError,
+		RetryCount:           t.RetryCount,
+		MaxRetries:           t.MaxRetries,
+		StatusCode:           t.StatusCode,
+		Category:             t.Category,
+		CreatedAt:            t.CreatedAt,
+		UpdatedAt:            t.UpdatedAt,
 	}
 
 	if cleaned, _ := sanitizePublicHeaders(t.Headers); len(cleaned) > 0 {
@@ -292,11 +299,12 @@ type AwaitRefreshState struct {
 
 // Settings holds persistent user preferences for the download engine and browser extension.
 type Settings struct {
-	DownloadDir        string `json:"downloadDir"`
-	DefaultConnections int    `json:"defaultConnections"`
-	MaxConcurrent      int    `json:"maxConcurrent"`
-	InterceptEnabled   bool   `json:"interceptEnabled"`
-	MinInterceptSizeKB int    `json:"minInterceptSizeKb"`
+	DownloadDir           string `json:"downloadDir"`
+	DefaultConnections    int    `json:"defaultConnections"`
+	AutoReduceConnections bool   `json:"autoReduceConnections"`
+	MaxConcurrent         int    `json:"maxConcurrent"`
+	InterceptEnabled      bool   `json:"interceptEnabled"`
+	MinInterceptSizeKB    int    `json:"minInterceptSizeKb"`
 }
 
 // AddDownloadRequest is the payload to create a new download or fulfill an awaited refresh.

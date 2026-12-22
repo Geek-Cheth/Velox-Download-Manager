@@ -45,8 +45,12 @@ type Manager struct {
 
 	saveMu sync.Mutex
 
-	retrySchedule   []time.Duration
-	bodyReadTimeout time.Duration
+	retrySchedule        []time.Duration
+	restrictionSchedule  []time.Duration
+	ambiguous403Cooldown time.Duration
+	maxAutoRetryAfter    time.Duration
+	maxRestrictionRounds int
+	bodyReadTimeout      time.Duration
 }
 
 func absolutePath(path string) (string, error) {
@@ -81,18 +85,23 @@ func NewManager(configDir, defaultDownloadDir string) (*Manager, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Manager{
-		tasks:           make(map[string]*DownloadTask),
-		statePath:       filepath.Join(configDir, "state.json"),
-		rootCtx:         ctx,
-		rootCancel:      cancel,
-		bodyReadTimeout: 30 * time.Second,
-		subscribers:     make(map[uint64]chan Event),
+		tasks:                make(map[string]*DownloadTask),
+		statePath:            filepath.Join(configDir, "state.json"),
+		rootCtx:              ctx,
+		rootCancel:           cancel,
+		bodyReadTimeout:      30 * time.Second,
+		restrictionSchedule:  []time.Duration{time.Second, 3 * time.Second, 6 * time.Second, 12 * time.Second, 25 * time.Second, 45 * time.Second},
+		ambiguous403Cooldown: 300 * time.Millisecond,
+		maxAutoRetryAfter:    120 * time.Second,
+		maxRestrictionRounds: 6,
+		subscribers:          make(map[uint64]chan Event),
 		settings: Settings{
-			DownloadDir:        defaultDownloadDir,
-			DefaultConnections: 8,
-			MaxConcurrent:      3,
-			InterceptEnabled:   false,
-			MinInterceptSizeKB: 0,
+			DownloadDir:           defaultDownloadDir,
+			DefaultConnections:    8,
+			AutoReduceConnections: true,
+			MaxConcurrent:         3,
+			InterceptEnabled:      false,
+			MinInterceptSizeKB:    0,
 		},
 	}
 
@@ -183,6 +192,7 @@ func (m *Manager) loadState() (bool, error) {
 	}
 
 	var ps persistedState
+	ps.Settings.AutoReduceConnections = true
 	if err := json.Unmarshal(data, &ps); err != nil {
 		// The source was secured above. Never overwrite an earlier backup,
 		// even if two corrupt states are discovered in the same second.
@@ -215,6 +225,7 @@ func (m *Manager) loadState() (bool, error) {
 	if ps.Settings.MaxConcurrent >= 1 && ps.Settings.MaxConcurrent <= 10 {
 		m.settings.MaxConcurrent = ps.Settings.MaxConcurrent
 	}
+	m.settings.AutoReduceConnections = ps.Settings.AutoReduceConnections
 	m.settings.InterceptEnabled = ps.Settings.InterceptEnabled
 	if ps.Settings.MinInterceptSizeKB >= 0 {
 		m.settings.MinInterceptSizeKB = ps.Settings.MinInterceptSizeKB
@@ -255,6 +266,15 @@ func (m *Manager) loadState() (bool, error) {
 			migrated = true
 		}
 		t.secretHeaders = nil
+		if t.Connections <= 0 {
+			t.Connections = m.settings.DefaultConnections
+		}
+		t.Connections = min(t.Connections, 16)
+		if t.EffectiveConnections == 0 {
+			t.EffectiveConnections = t.Connections
+		}
+		t.EffectiveConnections = max(1, min(t.EffectiveConnections, t.Connections))
+		t.ActiveConnections = 0
 		if t.Status == StatusDownloading || t.Status == StatusProbing || t.Status == StatusQueued || t.Status == StatusRetrying {
 			if t.Status == StatusRetrying {
 				t.Error = ""
@@ -413,11 +433,7 @@ func (m *Manager) speedLoop() {
 					anyActive = true
 					if t.NextRetryAt != nil {
 						rem := time.Until(*t.NextRetryAt)
-						maxR := t.MaxRetries
-						if maxR <= 0 {
-							maxR = defaultMaxRetries
-						}
-						t.Error = formatRetryStatusMessage(t.RetryCount, maxR, rem, t.LastError)
+						t.Error = t.retryMessageLocked(rem)
 					}
 				}
 				t.mu.Unlock()
@@ -486,6 +502,7 @@ func (m *Manager) UpdateSettings(s Settings) (Settings, error) {
 	if s.MaxConcurrent >= 1 && s.MaxConcurrent <= 10 {
 		m.settings.MaxConcurrent = s.MaxConcurrent
 	}
+	m.settings.AutoReduceConnections = s.AutoReduceConnections
 	m.settings.InterceptEnabled = s.InterceptEnabled
 	if s.MinInterceptSizeKB >= 0 {
 		m.settings.MinInterceptSizeKB = s.MinInterceptSizeKB
@@ -576,23 +593,24 @@ func (m *Manager) AddDownloadContext(ctx context.Context, req AddDownloadRequest
 	}
 
 	task := &DownloadTask{
-		ID:               generateTaskID(),
-		URL:              cleanURL,
-		ExpectedURL:      origin,
-		PageURL:          strings.TrimSpace(req.PageURL),
-		Filename:         filename,
-		OriginalFilename: original,
-		SaveDir:          saveDir,
-		Connections:      conns,
-		SpeedLimitKBPS:   speedLimit,
-		MaxRetries:       defaultMaxRetries,
-		Status:           StatusQueued,
-		Headers:          publicHeaders,
-		secretHeaders:    secretHeaders,
-		Category:         InferCategory(filename),
-		CreatedAt:        now,
-		UpdatedAt:        now,
-		limiter:          newRateLimiter(speedLimit),
+		ID:                   generateTaskID(),
+		URL:                  cleanURL,
+		ExpectedURL:          origin,
+		PageURL:              strings.TrimSpace(req.PageURL),
+		Filename:             filename,
+		OriginalFilename:     original,
+		SaveDir:              saveDir,
+		Connections:          conns,
+		EffectiveConnections: conns,
+		SpeedLimitKBPS:       speedLimit,
+		MaxRetries:           defaultMaxRetries,
+		Status:               StatusQueued,
+		Headers:              publicHeaders,
+		secretHeaders:        secretHeaders,
+		Category:             InferCategory(filename),
+		CreatedAt:            now,
+		UpdatedAt:            now,
+		limiter:              newRateLimiter(speedLimit),
 	}
 
 	m.tasks[task.ID] = task
@@ -662,41 +680,11 @@ func (m *Manager) Pause(id string) error {
 
 // Resume queues a paused, expired, or errored download to continue from saved segment offsets.
 func (m *Manager) Resume(id string) error {
-	task, err := m.getTask(id)
-	if err != nil {
-		return err
-	}
+	return m.ResumeWithConnections(id, nil)
+}
 
-	task.mu.Lock()
-	task.actionVersion++
-	if task.running && task.Status == StatusRetrying && task.retryWakeCh != nil {
-		close(task.retryWakeCh)
-		task.retryWakeCh = nil
-		task.NextRetryAt = nil
-		task.Error = ""
-		task.UpdatedAt = time.Now()
-		task.mu.Unlock()
-		return nil
-	}
-	if task.running || task.Status == StatusCompleted || task.Status == StatusDownloading || task.Status == StatusProbing {
-		task.mu.Unlock()
-		return nil
-	}
-	task.Status = StatusQueued
-	task.Error = ""
-	task.LastError = ""
-	task.RetryCount = 0
-	task.NextRetryAt = nil
-	task.StatusCode = 0
-	task.Speed = 0
-	task.ETA = 0
-	task.UpdatedAt = time.Now()
-	task.mu.Unlock()
-
-	m.saveState()
-	m.notifyUpdate()
-	m.scheduleNext()
-	return nil
+func (m *Manager) ResumeWithConnections(id string, connections *int) error {
+	return m.queueDownload(id, connections, false)
 }
 
 // Cancel stops a download and marks it as canceled.
@@ -743,18 +731,89 @@ func (m *Manager) Cancel(id string) error {
 
 // Retry restarts a failed, expired, or canceled download (preserving segments if resumable).
 func (m *Manager) Retry(id string) error {
+	return m.RetryWithConnections(id, nil)
+}
+
+func (m *Manager) RetryWithConnections(id string, connections *int) error {
+	return m.queueDownload(id, connections, true)
+}
+
+func (t *DownloadTask) setConnectionsLocked(connections int) {
+	t.Connections, t.EffectiveConnections = connections, connections
+	if t.Status != StatusRetrying {
+		t.RecoveryReason = ""
+	} else if t.NextRetryAt != nil {
+		t.Error = t.retryMessageLocked(time.Until(*t.NextRetryAt))
+	}
+	t.UpdatedAt = time.Now()
+	if t.running {
+		select {
+		case t.connWakeCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+var errInvalidConnections = errors.New("connections must be between 1 and 16")
+
+// SetConnections changes admission for future requests without interrupting active transfers.
+func (m *Manager) SetConnections(id string, connections int) (*DownloadTask, error) {
+	if connections < 1 || connections > 16 {
+		return nil, errInvalidConnections
+	}
+	task, err := m.getTask(id)
+	if err != nil {
+		return nil, err
+	}
+	task.mu.Lock()
+	task.actionVersion++
+	task.setConnectionsLocked(connections)
+	task.mu.Unlock()
+	m.saveState()
+	m.notifyUpdate()
+	return task.Clone(), nil
+}
+
+func (m *Manager) queueDownload(id string, connections *int, retry bool) error {
+	if connections != nil && (*connections < 1 || *connections > 16) {
+		return errInvalidConnections
+	}
 	task, err := m.getTask(id)
 	if err != nil {
 		return err
 	}
 
 	task.mu.Lock()
-	task.actionVersion++
-	if task.running || task.Status == StatusCompleted {
+	if task.Status == StatusCompleted {
 		task.mu.Unlock()
 		return nil
 	}
-	if task.Status == StatusCanceled || !task.SupportsRange || task.TotalSize <= 0 {
+	if task.running {
+		if task.Status == StatusRetrying && task.retryWakeCh != nil {
+			task.actionVersion++
+			task.RecoveryReason = ""
+			if connections != nil {
+				task.setConnectionsLocked(*connections)
+			}
+			close(task.retryWakeCh)
+			task.retryWakeCh = nil
+			task.NextRetryAt = nil
+			task.Error = ""
+			task.UpdatedAt = time.Now()
+			task.mu.Unlock()
+			m.saveState()
+			m.notifyUpdate()
+			return nil
+		}
+		task.mu.Unlock()
+		return nil
+	}
+	task.actionVersion++
+	task.RecoveryReason = ""
+	if connections != nil {
+		task.setConnectionsLocked(*connections)
+	}
+	if retry && (task.Status == StatusCanceled || !task.SupportsRange || task.TotalSize <= 0) {
 		// Keep the part as a filename reservation while queued. The next
 		// attempt resets the file and segment layout before using it.
 		task.Segments = nil
@@ -931,7 +990,8 @@ func (m *Manager) RefreshURLContext(ctx context.Context, id string, req RefreshU
 	}
 	public, _ := sanitizePublicHeaders(task.Headers)
 	var secret map[string]string
-	if isSameOrigin(task.URL, cleanURL) {
+	sameOrigin := isSameOrigin(task.URL, cleanURL)
+	if sameOrigin {
 		secret = maps.Clone(task.secretHeaders)
 	}
 	task.mu.Unlock()
@@ -977,6 +1037,10 @@ func (m *Manager) RefreshURLContext(ctx context.Context, id string, req RefreshU
 			return task.doneCh, nil
 		}
 		task.actionVersion++
+		if !sameOrigin || task.EffectiveConnections <= 0 {
+			task.EffectiveConnections = task.Connections
+			task.RecoveryReason = ""
+		}
 		task.URL = cleanURL
 		task.ExpectedURL, _ = normalizedOrigin(probe.FinalURL)
 		if pageURL != "" {
@@ -1192,6 +1256,7 @@ func (m *Manager) scheduleNext() {
 			ctx, cancel := context.WithCancel(m.rootCtx)
 			doneCh := make(chan struct{})
 			t.running = true
+			t.connWakeCh = make(chan struct{}, 1)
 			t.doneCh = doneCh
 			t.runCancel = cancel
 			t.stopReason = ""

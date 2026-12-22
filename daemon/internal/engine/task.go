@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -333,6 +332,7 @@ func buildSegments(totalSize int64, supportsRange bool, connections int) []*Segm
 // completion, user intervention, retry exhaustion, or link expiration.
 func (m *Manager) runTask(task *DownloadTask, ctx context.Context, cancel context.CancelFunc, doneCh chan struct{}) {
 	var outcome attemptOutcome
+	var finalError string
 	defer func() {
 		cancel()
 		task.mu.Lock()
@@ -345,6 +345,13 @@ func (m *Manager) runTask(task *DownloadTask, ctx context.Context, cancel contex
 				task.Error = outcome.err.Error()
 				task.LastError = task.Error
 			}
+			task.Speed, task.ETA = 0, 0
+			task.UpdatedAt = time.Now()
+		}
+		if finalError != "" {
+			task.Status = StatusError
+			task.Error = finalError
+			task.LastError = outcome.err.Error()
 			task.Speed, task.ETA = 0, 0
 			task.UpdatedAt = time.Now()
 		}
@@ -371,8 +378,9 @@ func (m *Manager) runTask(task *DownloadTask, ctx context.Context, cancel contex
 		}
 	}()
 
+	var recovery recoveryState
 	for {
-		outcome = m.runSingleAttempt(task, ctx)
+		outcome = m.runAttempt(task, ctx, &recovery)
 		switch outcome.kind {
 		case attemptCompleted, attemptStoppedByUser, attemptExpired:
 			return
@@ -391,91 +399,32 @@ func (m *Manager) runTask(task *DownloadTask, ctx context.Context, cancel contex
 			}
 			nonRetryable := isNonRetryableAttemptError(outcome.err)
 			if nonRetryable || task.RetryCount >= maxRetries {
-				task.Status = StatusError
-				if !nonRetryable && task.RetryCount >= maxRetries {
-					task.Error = fmt.Sprintf("Auto-resume failed after %d attempts: %v", task.RetryCount, outcome.err)
-				} else if outcome.err != nil {
-					task.Error = outcome.err.Error()
+				finalError = outcome.err.Error()
+				if !nonRetryable {
+					finalError = fmt.Sprintf("Auto-resume failed after %d attempts: %v", task.RetryCount, outcome.err)
 				}
-				if outcome.err != nil {
-					task.LastError = outcome.err.Error()
-				}
-				task.NextRetryAt = nil
-				task.Speed = 0
-				task.ETA = 0
-				task.UpdatedAt = time.Now()
 				task.mu.Unlock()
 				return
 			}
 
-			attemptNum := task.RetryCount + 1
-			task.RetryCount = attemptNum
-			delay := m.retryDelayForAttempt(attemptNum)
-			nextAt := time.Now().Add(delay)
-			wakeCh := make(chan struct{})
-			task.retryWakeCh = wakeCh
-			task.Status = StatusRetrying
-			if outcome.err != nil {
-				task.LastError = outcome.err.Error()
-			}
-			task.NextRetryAt = &nextAt
-			task.Speed = 0
-			task.ETA = 0
-			task.Error = formatRetryStatusMessage(attemptNum, maxRetries, delay, task.LastError)
-			task.UpdatedAt = time.Now()
+			task.RecoveryReason = ""
+			task.RetryCount++
+			task.LastError = outcome.err.Error()
+			recovery.blockUntil(time.Now().Add(m.retryDelayForAttempt(task.RetryCount)))
 			task.mu.Unlock()
-
-			m.saveState()
-			m.notifyUpdate()
-
-			timer := time.NewTimer(delay)
-			wokeEarly := false
-			select {
-			case <-ctx.Done():
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-				task.mu.Lock()
-				if task.retryWakeCh == wakeCh {
-					close(wakeCh)
-					task.retryWakeCh = nil
-				}
-				task.NextRetryAt = nil
-				task.mu.Unlock()
+			if err := m.waitRetry(ctx, task, &recovery, StatusProbing); err != nil {
 				m.markStoppedByUser(task)
 				return
-
-			case <-wakeCh:
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-				wokeEarly = true
-
-			case <-timer.C:
 			}
-
-			task.mu.Lock()
-			if task.retryWakeCh == wakeCh {
-				close(wakeCh)
-				task.retryWakeCh = nil
-			}
-			task.NextRetryAt = nil
-			if wokeEarly {
-				task.Error = ""
-			}
-			task.UpdatedAt = time.Now()
-			task.mu.Unlock()
 		}
 	}
 }
 
 func (m *Manager) runSingleAttempt(task *DownloadTask, ctx context.Context) attemptOutcome {
+	return m.runAttempt(task, ctx, &recoveryState{})
+}
+
+func (m *Manager) runAttempt(task *DownloadTask, ctx context.Context, recovery *recoveryState) attemptOutcome {
 	if ctx.Err() != nil {
 		m.markStoppedByUser(task)
 		return attemptOutcome{kind: attemptStoppedByUser}
@@ -500,17 +449,28 @@ func (m *Manager) runSingleAttempt(task *DownloadTask, ctx context.Context) atte
 	task.pendingProbe = nil
 	refreshed := probeRes != nil
 	saveDir := task.SaveDir
-	connections := task.Connections
-	if connections < 1 {
-		connections = 8
-	}
+	recovery.syncLimitLocked(task)
 	task.mu.Unlock()
 
 	m.notifyUpdate()
 
 	var probeErr error
-	if !refreshed {
+	for !refreshed && ctx.Err() == nil {
+		task.mu.Lock()
+		recovery.syncLimitLocked(task)
+		task.mu.Unlock()
+		job := segmentJob{id: -1, generation: recovery.generation}
 		probeRes, probeErr = probeURL(ctx, taskURL, headers, knownFilename, knownSize > 0 || attemptStartBytes > 0, 0)
+		var rejection *httpRejection
+		if !errors.As(probeErr, &rejection) {
+			break
+		}
+		if probeErr = m.recordRejection(task, recovery, job, 1, rejection); probeErr != nil {
+			break
+		}
+		if probeErr = m.waitRetry(ctx, task, recovery, StatusProbing); probeErr != nil {
+			break
+		}
 	}
 	if ctx.Err() != nil {
 		m.markStoppedByUser(task)
@@ -519,6 +479,7 @@ func (m *Manager) runSingleAttempt(task *DownloadTask, ctx context.Context) atte
 	if probeErr != nil {
 		var exp *errLinkExpired
 		if errors.As(probeErr, &exp) {
+			recovery.logExpiry(task.ID, segmentJob{id: -1}, 1, exp)
 			return attemptOutcome{
 				kind:       attemptExpired,
 				statusCode: exp.StatusCode,
@@ -594,7 +555,7 @@ func (m *Manager) runSingleAttempt(task *DownloadTask, ctx context.Context) atte
 	}
 	saved, valid := task.savedBytesLocked(fi.Size())
 	if !supportsRange || !isResume || !valid {
-		task.Segments = buildSegments(totalSize, supportsRange, connections)
+		task.Segments = buildSegments(totalSize, supportsRange, task.Connections)
 		saved = 0
 	}
 	task.Downloaded = saved
@@ -607,25 +568,15 @@ func (m *Manager) runSingleAttempt(task *DownloadTask, ctx context.Context) atte
 		}
 	}
 
-	// Snapshot which segments still need work.
-	type segJob struct {
-		seg   *Segment
-		start int64
-		end   int64
-	}
-	var jobs []segJob
-	for _, seg := range task.Segments {
+	var pending []int
+	for i, seg := range task.Segments {
+		seg.Error = ""
 		if totalSize == 0 || (seg.EndByte >= 0 && seg.CurrentByte > seg.EndByte) {
 			seg.Status = SegmentCompleted
-			seg.Error = ""
 			continue
 		}
-		seg.Status, seg.Error = SegmentPending, ""
-		jobs = append(jobs, segJob{
-			seg:   seg,
-			start: seg.CurrentByte,
-			end:   seg.EndByte,
-		})
+		seg.Status = SegmentPending
+		pending = append(pending, i)
 	}
 
 	if task.limiter == nil {
@@ -648,71 +599,46 @@ func (m *Manager) runSingleAttempt(task *DownloadTask, ctx context.Context) atte
 	m.saveState()
 	m.notifyUpdate()
 
-	segCtx, segCancel := context.WithCancel(ctx)
-	defer segCancel()
-
-	var (
-		wg         sync.WaitGroup
-		errMu      sync.Mutex
-		firstErr   error
-		expiredErr *errLinkExpired
-	)
-
-	for _, job := range jobs {
-		wg.Add(1)
-		go func(j segJob) {
-			defer wg.Done()
-			err := downloadSegment(
-				segCtx,
-				taskURL,
-				headers,
-				probeRes.ETag,
-				supportsRange,
-				totalSize,
-				finalFilename,
-				j.start,
-				j.end,
-				partFile,
-				limiter,
-				m.bodyReadTimeout,
-				func(n int64) {
-					task.mu.Lock()
-					j.seg.CurrentByte += n
-					task.Downloaded += n
-					// Replaying a prefix on every restart isn't resumable progress.
-					if supportsRange && totalSize > 0 && task.Downloaded > attemptStartBytes && (task.RetryCount > 0 || task.LastError != "") {
-						task.RetryCount = 0
-						task.LastError = ""
-					}
-					task.UpdatedAt = time.Now()
-					task.mu.Unlock()
-				},
-				func(status SegmentStatus, errMsg string) {
-					task.mu.Lock()
-					j.seg.Status = status
-					j.seg.Error = errMsg
-					task.UpdatedAt = time.Now()
-					task.mu.Unlock()
-				},
-			)
-			if err != nil && !errors.Is(err, context.Canceled) {
-				errMu.Lock()
-				var exp *errLinkExpired
-				if errors.As(err, &exp) {
-					if expiredErr == nil {
-						expiredErr = exp
-					}
-					segCancel()
-				} else if firstErr == nil {
-					firstErr = err
-					segCancel()
+	transfer := func(segCtx context.Context, seg *Segment, job segmentJob) error {
+		return downloadSegment(
+			segCtx,
+			taskURL,
+			headers,
+			probeRes.ETag,
+			supportsRange,
+			totalSize,
+			finalFilename,
+			job.start,
+			job.end,
+			partFile,
+			limiter,
+			m.bodyReadTimeout,
+			func(n int64) {
+				task.mu.Lock()
+				seg.CurrentByte += n
+				task.Downloaded += n
+				// Replaying a prefix on every restart isn't resumable progress.
+				if supportsRange && totalSize > 0 && task.Downloaded > attemptStartBytes && (task.RetryCount > 0 || task.LastError != "") {
+					task.RetryCount = 0
+					task.LastError = ""
 				}
-				errMu.Unlock()
-			}
-		}(job)
+				task.UpdatedAt = time.Now()
+				task.mu.Unlock()
+			},
+			func(status SegmentStatus, errMsg string) {
+				task.mu.Lock()
+				seg.Status = status
+				seg.Error = errMsg
+				task.UpdatedAt = time.Now()
+				task.mu.Unlock()
+			},
+		)
 	}
-
-	wg.Wait()
+	firstErr := m.runSegments(ctx, task, pending, recovery, transfer, func() error {
+		return verifyResumeProbe(ctx, task, headers, partFile)
+	})
+	var expiredErr *errLinkExpired
+	errors.As(firstErr, &expiredErr)
 	fileErr := errors.Join(partFile.Sync(), partFile.Close())
 
 	task.mu.Lock()
@@ -749,6 +675,7 @@ func (m *Manager) runSingleAttempt(task *DownloadTask, ctx context.Context) atte
 		}
 		now := time.Now()
 		task.Status = StatusCompleted
+		task.StatusCode = probeRes.StatusCode
 		task.CompletedAt = &now
 		task.Error = ""
 		task.LastError = ""
@@ -798,4 +725,164 @@ func (m *Manager) runSingleAttempt(task *DownloadTask, ctx context.Context) atte
 		task.NextRetryAt = nil
 		return attemptOutcome{kind: attemptStoppedByUser}
 	}
+}
+
+// runSegments owns the pending queue and all in-flight jobs. A segment can
+// only reenter the queue after its previous worker has returned.
+func (m *Manager) runSegments(ctx context.Context, t *DownloadTask, pending []int, s *recoveryState,
+	transfer func(context.Context, *Segment, segmentJob) error, verify func() error) error {
+	type result struct {
+		index int
+		err   error
+	}
+	segCtx, cancel := context.WithCancel(ctx)
+	results := make(chan result, 16)
+	inFlight := make(map[int]segmentJob)
+	segFailures := make(map[int]int)
+	defer func() {
+		cancel()
+		for len(inFlight) > 0 {
+			delete(inFlight, (<-results).index)
+		}
+		t.mu.Lock()
+		t.ActiveConnections = 0
+		t.mu.Unlock()
+	}()
+
+	var stopErr error
+	for len(pending) > 0 || len(inFlight) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if len(inFlight) == 0 {
+			if stopErr != nil {
+				return stopErr
+			}
+			if s.verifyNeeded {
+				s.blockUntil(time.Now().Add(m.ambiguous403Cooldown))
+			}
+			if err := m.waitRetry(ctx, t, s, StatusDownloading); err != nil {
+				return err
+			}
+			if s.verifyNeeded {
+				t.mu.Lock()
+				s.syncLimitLocked(t)
+				offset, _ := t.verificationOffsetLocked()
+				t.ActiveConnections = 1
+				t.mu.Unlock()
+				err := verify()
+				t.mu.Lock()
+				t.ActiveConnections = 0
+				t.mu.Unlock()
+				var rejection *httpRejection
+				var expired *errLinkExpired
+				job := segmentJob{id: -1, start: offset, end: offset, generation: s.generation}
+				if errors.As(err, &expired) {
+					s.logExpiry(t.ID, job, 1, expired)
+					return err
+				}
+				if errors.As(err, &rejection) {
+					if err := m.recordRejection(t, s, job, 1, rejection); err != nil {
+						return err
+					}
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				s.verifyNeeded, s.verified = false, true
+			}
+		}
+
+		t.mu.Lock()
+		s.syncLimitLocked(t)
+		canStart := stopErr == nil && !s.verifyNeeded
+		if canStart && !time.Now().Before(s.blockedUntil) {
+			for len(pending) > 0 && len(inFlight) < s.limit {
+				index := pending[0]
+				pending = pending[1:]
+				seg := t.Segments[index]
+				job := segmentJob{id: seg.ID, start: seg.CurrentByte, end: seg.EndByte, generation: s.generation}
+				inFlight[index] = job
+				t.ActiveConnections = len(inFlight)
+				go func() {
+					results <- result{index, transfer(segCtx, seg, job)}
+				}()
+			}
+		}
+		t.mu.Unlock()
+
+		// A cooldown can end while an earlier worker is still streaming.
+		var timer *time.Timer
+		var ready <-chan time.Time
+		if canStart && len(pending) > 0 && len(inFlight) < s.limit {
+			timer = time.NewTimer(time.Until(s.blockedUntil))
+			ready = timer.C
+		}
+		var res result
+		select {
+		case res = <-results:
+		case <-ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
+			return ctx.Err()
+		case <-t.connWakeCh:
+			if timer != nil {
+				timer.Stop()
+			}
+			continue
+		case <-ready:
+			continue
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+		job := inFlight[res.index]
+		active := len(inFlight)
+		// Account for every consumed result before cancellation can return
+		// control to the deferred drain. Each worker sends only once.
+		delete(inFlight, res.index)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		t.mu.Lock()
+		t.ActiveConnections = len(inFlight)
+		resumable := t.SupportsRange && t.TotalSize > 0
+		t.mu.Unlock()
+		if res.err == nil {
+			continue
+		}
+		var rejection *httpRejection
+		var expired *errLinkExpired
+		switch {
+		case errors.As(res.err, &expired):
+			s.logExpiry(t.ID, job, active, expired)
+			return res.err
+		case isNonRetryableAttemptError(res.err):
+			return res.err
+		case errors.As(res.err, &rejection):
+			err := m.recordRejection(t, s, job, active, rejection)
+			if errors.As(err, &expired) {
+				return err
+			}
+			if stopErr == nil {
+				stopErr = err
+			}
+		default:
+			// Preserve ordinary whole-attempt recovery, including a fresh
+			// metadata probe. During throttling, avoid restarting siblings.
+			segFailures[res.index]++
+			if stopErr == nil && (!resumable || s.restrictionRounds == 0 || segFailures[res.index] > 2) {
+				return res.err
+			}
+			s.blockUntil(time.Now().Add(m.retryDelayForAttempt(segFailures[res.index])))
+		}
+		t.mu.Lock()
+		seg := t.Segments[res.index]
+		seg.Status, seg.Error = SegmentPending, ""
+		t.mu.Unlock()
+		pending = append(pending, res.index)
+	}
+	return stopErr
 }

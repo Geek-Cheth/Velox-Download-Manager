@@ -490,3 +490,106 @@ func TestWSPageOpenSurvivesProgressBacklog(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveryAPI(t *testing.T) {
+	// Hold probes open so a valid action cannot race a completed download.
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer origin.Close()
+	dir := t.TempDir()
+	m, err := engine.NewManager(filepath.Join(dir, "cfg"), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Shutdown()
+	const token = "test-token"
+	s, err := NewServer(m, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	call := func(method, path, body string, status int) []byte {
+		t.Helper()
+		r := httptest.NewRequest(method, "http://127.0.0.1:6888"+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s %s %s: status=%d body=%s", method, path, body, w.Code, w.Body.String())
+		}
+		return w.Body.Bytes()
+	}
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{"", true},
+		{`{"autoReduceConnections":false}`, false},
+		{`{"defaultConnections":8}`, false},
+		{`{"autoReduceConnections":true}`, true},
+		{`{"interceptEnabled":false}`, true},
+	} {
+		check := func(b []byte) {
+			t.Helper()
+			var response struct {
+				Auto *bool `json:"autoReduceConnections"`
+			}
+			if err := json.Unmarshal(b, &response); err != nil || response.Auto == nil || *response.Auto != tc.want {
+				t.Fatalf("settings after %s: %s", tc.body, b)
+			}
+		}
+		if tc.body != "" {
+			check(call("PUT", "/api/settings", tc.body, 200))
+		}
+		check(call("GET", "/api/settings", "", 200))
+	}
+	task, _, err := m.AddDownload(engine.AddDownloadRequest{URL: origin.URL, Connections: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/downloads/" + task.ID
+	if err := m.Pause(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	before := call("GET", "/api/downloads", "", 200)
+	for _, n := range []int{0, 17} {
+		for _, action := range []string{"retry", "resume"} {
+			call("POST", base+"/action", fmt.Sprintf(`{"action":%q,"connections":%d}`, action, n), 400)
+		}
+		call("PUT", base+"/connections", fmt.Sprintf(`{"connections":%d}`, n), 400)
+	}
+	call("PUT", base+"/connections", `{}`, 400)
+	call("PUT", "/api/downloads/missing/connections", `{"connections":2}`, 404)
+	if after := call("GET", "/api/downloads", "", 200); !bytes.Equal(before, after) {
+		t.Fatalf("invalid request mutated task: %s", after)
+	}
+	for _, tc := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{"PUT", "/connections", `{"connections":16}`, 16},
+		{"POST", "/action", `{"action":"retry","connections":2}`, 2},
+		{"POST", "/action", `{"action":"resume","connections":1}`, 1},
+	} {
+		b := call(tc.method, base+tc.path, tc.body, 200)
+		got := m.Snapshot().Downloads[0]
+		if got.Connections != tc.want || got.EffectiveConnections != tc.want {
+			t.Fatalf("%s: %+v", tc.body, got)
+		}
+		if tc.method == "PUT" {
+			var response struct {
+				Task *engine.DownloadTask `json:"task"`
+			}
+			if err := json.Unmarshal(b, &response); err != nil || response.Task == nil || response.Task.EffectiveConnections != tc.want || got.Status != engine.StatusPaused {
+				t.Fatalf("invalid connections response: %s", b)
+			}
+		} else if got.Status != engine.StatusProbing {
+			t.Fatalf("action did not restart task: %+v", got)
+		}
+		if err := m.Pause(task.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

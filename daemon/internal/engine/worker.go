@@ -21,6 +21,7 @@ import (
 type errLinkExpired struct {
 	StatusCode int
 	Reason     string
+	rejection  *httpRejection
 }
 
 func (e *errLinkExpired) Error() string {
@@ -36,6 +37,7 @@ type probeResult struct {
 	SupportsRange bool
 	StatusCode    int
 	ContentType   string
+	sample        byte
 }
 
 func strongETag(value string) string {
@@ -252,13 +254,13 @@ func responseRange(resp *http.Response, start, end, knownSize int64) (contentRan
 	header := headers[0]
 	r, ok := parseContentRange(header)
 	if !ok || r.start != start || (end >= 0 && r.end > end) {
-		return r, fmt.Errorf("invalid Content-Range %q for requested range starting at byte %d", header, start)
+		return r, fmt.Errorf("invalid Content-Range for requested range starting at byte %d", start)
 	}
 	if knownSize >= 0 && (r.end >= knownSize || (r.total >= 0 && r.total != knownSize)) {
-		return r, fmt.Errorf("Content-Range %q disagrees with expected file size %d", header, knownSize)
+		return r, fmt.Errorf("Content-Range disagrees with expected file size %d", knownSize)
 	}
 	if resp.ContentLength >= 0 && resp.ContentLength-1 != r.end-r.start {
-		return r, fmt.Errorf("Content-Length %d disagrees with Content-Range %q", resp.ContentLength, header)
+		return r, fmt.Errorf("Content-Length %d disagrees with Content-Range", resp.ContentLength)
 	}
 	return r, nil
 }
@@ -312,9 +314,13 @@ func isExpiryStatusCode(code int) bool {
 
 // probeURL inspects the remote resource using a 1-byte Range request.
 func probeURL(ctx context.Context, rawURL string, headers map[string]string, knownFilename string, checkHTML bool, offset int64) (*probeResult, error) {
+	return probeRange(ctx, rawURL, headers, knownFilename, checkHTML, offset, "", false)
+}
+
+func probeRange(ctx context.Context, rawURL string, headers map[string]string, knownFilename string, checkHTML bool, offset int64, etag string, verify bool) (*probeResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	resp, err := downloadRequest(ctx, rawURL, headers, fmt.Sprintf("bytes=%d-%d", offset, offset), "")
+	resp, err := downloadRequest(ctx, rawURL, headers, fmt.Sprintf("bytes=%d-%d", offset, offset), etag)
 	if err != nil {
 		return nil, err
 	}
@@ -324,6 +330,9 @@ func probeURL(ctx context.Context, rawURL string, headers map[string]string, kno
 	// or if they dislike bytes=0-0. Retry once without Range header to determine actual response.
 	knownZeroFrom416 := false
 	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		if verify {
+			return nil, &errNonRetryable{err: errors.New("the website rejected the saved byte range (HTTP 416)")}
+		}
 		cr, ok := parseContentRange(resp.Header.Get("Content-Range"))
 		knownZeroFrom416 = ok && cr.start < 0 && cr.total == 0
 
@@ -339,10 +348,15 @@ func probeURL(ctx context.Context, rawURL string, headers map[string]string, kno
 		resp = resp2
 	}
 
-	if isExpiryStatusCode(resp.StatusCode) {
+	if isExpiryStatusCode(resp.StatusCode) || resp.StatusCode == http.StatusTooManyRequests {
+		rej := classifyHTTPRejection(resp, time.Now())
+		if rej.Reason == reasonRateLimit || rej.Reason == reasonConnectionLimit {
+			return nil, rej
+		}
 		return nil, &errLinkExpired{
 			StatusCode: resp.StatusCode,
 			Reason:     fmt.Sprintf("The website rejected this link (HTTP %d). Try a new link to the same file.", resp.StatusCode),
+			rejection:  rej,
 		}
 	}
 	ct := resp.Header.Get("Content-Type")
@@ -351,6 +365,7 @@ func probeURL(ctx context.Context, rawURL string, headers map[string]string, kno
 		return nil, &errLinkExpired{
 			StatusCode: resp.StatusCode,
 			Reason:     "The website returned an HTML page instead of a file. Sign in if needed and try a new download link.",
+			rejection:  classifyHTTPRejection(resp, time.Now()),
 		}
 	}
 
@@ -376,6 +391,9 @@ func probeURL(ctx context.Context, rawURL string, headers map[string]string, kno
 		res.TotalSize = r.total
 		res.SupportsRange = true
 	case http.StatusOK:
+		if verify {
+			return nil, &errNonRetryable{err: errors.New("the website did not confirm byte-range resume for this file version")}
+		}
 		res.TotalSize = resp.ContentLength
 		if knownZeroFrom416 && res.TotalSize < 0 {
 			res.TotalSize = 0
@@ -392,8 +410,9 @@ func probeURL(ctx context.Context, rawURL string, headers map[string]string, kno
 	if res.SupportsRange || res.TotalSize > 0 {
 		var sample [1]byte
 		if _, err := io.ReadFull(resp.Body, sample[:]); err != nil {
-			return nil, fmt.Errorf("could not read a byte from the download: %w", err)
+			return nil, errors.New("could not read a byte from the download")
 		}
+		res.sample = sample[0]
 	}
 	return res, nil
 }
@@ -446,10 +465,15 @@ func downloadSegment(
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+		rej := classifyHTTPRejection(resp, time.Now())
+		onStatus(SegmentPending, "")
+		return rej
+	}
 	if isExpiryStatusCode(resp.StatusCode) {
 		reason := fmt.Sprintf("The website rejected this link (HTTP %d). Try a new link to the same file.", resp.StatusCode)
 		onStatus(SegmentError, reason)
-		return &errLinkExpired{StatusCode: resp.StatusCode, Reason: reason}
+		return &errLinkExpired{StatusCode: resp.StatusCode, Reason: reason, rejection: classifyHTTPRejection(resp, time.Now())}
 	}
 
 	ct := resp.Header.Get("Content-Type")
@@ -457,7 +481,12 @@ func downloadSegment(
 		(knownSize > 0 || cur > 0) && isHTMLContentType(ct) && !expectsHTMLFilename(filename) {
 		reason := "The website returned an HTML page instead of a file. Sign in if needed and try a new download link."
 		onStatus(SegmentError, reason)
-		return &errLinkExpired{StatusCode: resp.StatusCode, Reason: reason}
+		return &errLinkExpired{StatusCode: resp.StatusCode, Reason: reason, rejection: classifyHTTPRejection(resp, time.Now())}
+	}
+	if supportsRange && resp.StatusCode == http.StatusOK && cur > 0 {
+		reason := "The website didn’t resume the file. Try another link to the same file."
+		onStatus(SegmentError, reason)
+		return &errLinkExpired{StatusCode: resp.StatusCode, Reason: reason, rejection: classifyHTTPRejection(resp, time.Now())}
 	}
 	// A full response to If-Range means the server didn't validate our version.
 	// Reject it even for the first segment, before committing any bytes.
@@ -466,11 +495,6 @@ func downloadSegment(
 		err := errors.New("the file changed during download; start a new download")
 		onStatus(SegmentError, err.Error())
 		return &errNonRetryable{err: err}
-	}
-	if supportsRange && resp.StatusCode == http.StatusOK && cur > 0 {
-		reason := "The website didn’t resume the file. Try another link to the same file."
-		onStatus(SegmentError, reason)
-		return &errLinkExpired{StatusCode: resp.StatusCode, Reason: reason}
 	}
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
@@ -589,8 +613,10 @@ func downloadSegment(
 				onStatus(SegmentPaused, "")
 				return context.Canceled
 			}
-			onStatus(SegmentError, readErr.Error())
-			return readErr
+			// Protocol errors can include arbitrary text from the remote server.
+			err := errors.New("the server interrupted the download")
+			onStatus(SegmentError, err.Error())
+			return err
 		}
 	}
 }

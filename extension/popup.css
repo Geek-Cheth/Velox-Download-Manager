@@ -194,6 +194,8 @@ main {
 .panel h2 { flex: 1; align-self: center; }
 .panel p { margin-top: 4px; }
 .panel input { background: var(--bg); }
+.recovery-actions { flex-wrap: wrap; }
+.recovery-actions button { flex: 1 0 auto; padding-inline: 6px; }
 #offlineDesc { margin-top: -6px; }
 #offlineSetupHint { display: grid; gap: 4px; }
 .desktop-download { color: var(--text); text-underline-offset: 3px; font-weight: 600; }

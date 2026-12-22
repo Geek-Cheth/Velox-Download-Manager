@@ -89,6 +89,10 @@
         <h2>Update link · <span id="inlineRefreshName"></span></h2>
         <button type="button" class="icon close" id="closeInlineRefreshBtn" aria-label="Close link editor" title="Close">&times;</button>
       </div>
+      <div class="row recovery-actions" role="group" aria-label="Retry the current link">
+        <button type="button" id="inlineRetryOriginal" title="Retry original link">Retry original</button>
+        <button type="button" id="inlineRetrySingle" title="Retry original link with 1 connection" aria-label="Retry with 1 connection">Retry (1 conn)</button>
+      </div>
       <form id="pageForm">
         <label for="inlineRefreshPageUrl">Open the original page and download the file again</label>
         <div class="row">

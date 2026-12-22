@@ -210,7 +210,9 @@
     const { status, speedLimitKbps: limit } = task;
     const expired = status === 'link_expired';
     const resume = status === 'paused' || status === 'error';
-    card.retry.hidden = status !== 'retrying';
+    card.retry.hidden = !expired && status !== 'retrying';
+    card.retry.dataset.action = expired ? 'retry' : 'resume';
+    label(card.retry, expired ? 'Retry original link' : 'Retry now');
     card.toggle.hidden = expired || finished(task);
     card.toggle.dataset.action = resume ? 'resume' : 'pause';
     label(card.toggle, resume ? 'Resume' : 'Pause');
@@ -228,7 +230,8 @@
   }
 
   const visibleFields = ['filename', 'url', 'status', 'downloaded', 'totalSize', 'speed',
-    'eta', 'speedLimitKbps', 'retryCount', 'maxRetries', 'error'];
+    'eta', 'speedLimitKbps', 'retryCount', 'maxRetries', 'error',
+    'effectiveConnections', 'connections', 'recoveryReason'];
 
   function updateCard(card, task) {
     const prev = card.task;
@@ -245,8 +248,11 @@
       updateControls(card, task);
     }
     const { status, downloaded, totalSize, speed, eta } = task;
-    text(card.status, status === 'retrying' && task.retryCount > 0
-      ? `Retry ${task.retryCount}/${task.maxRetries || 10}` : statusLabels[status] || status);
+    const statusText = status === 'retrying' && task.retryCount > 0
+      ? `Retry ${task.retryCount}/${task.maxRetries || 10}` : statusLabels[status] || status;
+    const reduced = ['downloading', 'probing', 'queued', 'retrying'].includes(status) &&
+      task.effectiveConnections > 0 && task.effectiveConnections < task.connections;
+    text(card.status, reduced ? `${statusText} · ${task.effectiveConnections}/${task.connections} conn` : statusText);
     const rate = status === 'downloading' ? formatSpeed(speed) : '';
     const time = status === 'downloading' && eta > 0 ? ` · ${formatETA(eta)} left` : '';
     const size = formatBytes(downloaded);
@@ -294,7 +300,7 @@
       if (finished(task)) hasFinished = true;
       if (task.status === 'downloading' && task.eta > longest) longest = task.eta;
     }
-    if (editor && (!ids.has(editor.id) || finished(cards.get(editor.id).task))) closeEditor();
+    if (editor && (!ids.has(editor.id) || finished(cards.get(editor.id).task) || editor.trigger.hidden)) closeEditor();
     if (restoreFocus || (!hasFinished && document.activeElement === el.clearDoneBtn)) el.quickUrl.focus();
     hide(el.clearDoneBtn, !hasFinished);
     hide(el.emptyState, ids.size !== 0);
@@ -562,6 +568,20 @@
     e.preventDefault();
     applyInlineSpeed(el.inlineSpeedInput.value);
   });
+  function confirmRestartIfNeeded(task) {
+    if (!task || !(task.downloaded > 0 && (task.supportsRange === false || task.totalSize <= 0))) return true;
+    return window.confirm('This download cannot resume from saved progress. Retrying will restart from the beginning. Continue?');
+  }
+  el.inlineRetryOriginal.addEventListener('click', () => {
+    const card = editor && cards.get(editor.id);
+    if (!card || !confirmRestartIfNeeded(card.task)) return;
+    submitEdit(path => change(`${path}/action`, 'POST', { action: 'retry' }));
+  });
+  el.inlineRetrySingle.addEventListener('click', () => {
+    const card = editor && cards.get(editor.id);
+    if (!card || !confirmRestartIfNeeded(card.task)) return;
+    submitEdit(path => change(`${path}/action`, 'POST', { action: 'retry', connections: 1 }));
+  });
   el.pageForm.addEventListener('submit', e => {
     e.preventDefault();
     const pageUrl = el.inlineRefreshPageUrl.value.trim();
@@ -660,8 +680,12 @@
   });
 
   function taskAction(card, action, button) {
-    run(button, () => change(`/api/downloads/${encodeURIComponent(card.task.id)}/action`,
-      'POST', { action, deleteFile: false }));
+    const body = action === 'delete' ? { action, deleteFile: false } : { action };
+    const current = editor;
+    run(button, async () => {
+      await change(`/api/downloads/${encodeURIComponent(card.task.id)}/action`, 'POST', body);
+      if (action === 'retry' && editor === current && current?.trigger === card.refresh) closeEditor();
+    });
   }
 
   el.downloadsContainer.addEventListener('click', e => {
@@ -681,6 +705,9 @@
           taskAction(card, action, button);
         }
       }, { once: true });
+    } else if (action === 'retry') {
+      if (!confirmRestartIfNeeded(card.task)) return;
+      taskAction(card, action, button);
     } else {
       taskAction(card, action, button);
     }

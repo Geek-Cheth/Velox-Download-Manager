@@ -39,6 +39,7 @@ func NewServer(m *engine.Manager, token string) (*Server, error) {
 	mux.HandleFunc("POST /api/downloads/clear-completed", s.handleClearCompleted)
 	mux.HandleFunc("POST /api/downloads/{id}/action", s.handleTaskAction)
 	mux.HandleFunc("PUT /api/downloads/{id}/refresh-url", s.handleRefreshURL)
+	mux.HandleFunc("PUT /api/downloads/{id}/connections", s.handleSetConnections)
 	mux.HandleFunc("PUT /api/downloads/{id}/speed-limit", s.handleSetSpeedLimit)
 	mux.HandleFunc("POST /api/downloads/{id}/await-refresh", s.handleAwaitRefresh)
 	mux.HandleFunc("POST /api/await-refresh/cancel", s.handleCancelAwaitRefresh)
@@ -131,8 +132,9 @@ func (s *Server) handleTaskAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Action     string `json:"action"`
-		DeleteFile bool   `json:"deleteFile"`
+		Action      string `json:"action"`
+		DeleteFile  bool   `json:"deleteFile"`
+		Connections *int   `json:"connections,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload")
@@ -144,11 +146,11 @@ func (s *Server) handleTaskAction(w http.ResponseWriter, r *http.Request) {
 	case "pause":
 		err = s.manager.Pause(id)
 	case "resume":
-		err = s.manager.Resume(id)
+		err = s.manager.ResumeWithConnections(id, req.Connections)
 	case "cancel":
 		err = s.manager.Cancel(id)
 	case "retry":
-		err = s.manager.Retry(id)
+		err = s.manager.RetryWithConnections(id, req.Connections)
 	case "delete":
 		err = s.manager.Delete(id, req.DeleteFile)
 	default:
@@ -199,6 +201,26 @@ func (s *Server) handleRefreshURL(w http.ResponseWriter, r *http.Request) {
 		"ok":   true,
 		"task": task,
 	})
+}
+
+func (s *Server) handleSetConnections(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Connections int `json:"connections"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	task, err := s.manager.SetConnections(r.PathValue("id"), req.Connections)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, engine.ErrTaskNotFound) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task": task})
 }
 
 func (s *Server) handleSetSpeedLimit(w http.ResponseWriter, r *http.Request) {

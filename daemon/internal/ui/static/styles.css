@@ -197,7 +197,7 @@ summary { color: var(--muted); cursor: pointer; font-size: 13px; }
 summary:hover { color: var(--ink); }
 details[open] summary { margin-bottom: 16px; }
 .field { gap: 7px; }
-.field span, .pill-switch-label, #removeFileLabel { font-size: 13px; }
+.field span, .field label, .pill-switch-label, #removeFileLabel { font-size: 13px; }
 .field-row, .preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .align-center { align-items: center; }
 .pill-switch-label { cursor: pointer; position: relative; }
@@ -210,6 +210,13 @@ details[open] summary { margin-bottom: 16px; }
 .modal-actions { margin-top: 4px; justify-content: end; }
 .refresh-summary { display: grid; gap: 4px; padding: 12px; border-radius: 8px; background: var(--hover); }
 .refresh-card { gap: 12px; }
+.recovery { border-bottom: 1px solid var(--line); padding-bottom: 18px; }
+.recovery-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.recovery-actions .btn { padding: 6px; }
+#refreshRetryOriginal { grid-column: 1 / -1; }
+#refreshRetryFewer:disabled { cursor: not-allowed; }
+.clear-header { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+#manualRefreshForm input:disabled { opacity: .55; }
 .divider { display: flex; align-items: center; gap: 12px; }
 .divider::before, .divider::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
 .toast-container { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); max-width: 90vw; width: max-content; pointer-events: none; }
@@ -242,7 +249,7 @@ dialog .toast-container:empty { display: none; }
   .dl-bottom { font-size: 11px; gap: 8px; }
   .completed .dl-bottom { padding-left: 0; }
   .modal { padding: 18px; }
-  .field-row { grid-template-columns: minmax(0, 1fr); }
+  .field-row, .recovery-actions { grid-template-columns: minmax(0, 1fr); }
   .seg-tab { gap: 4px; font-size: 12px; }
 }
 @media (max-width: 400px) {

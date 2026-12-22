@@ -218,6 +218,15 @@
         </div>
         <div id="refreshError" class="dl-error hidden" role="alert"></div>
 
+        <section class="refresh-card recovery" aria-labelledby="recoveryHeading">
+          <h3 id="recoveryHeading">Try the current link again</h3>
+          <div class="recovery-actions">
+            <button type="button" class="btn btn-sm" id="refreshRetryOriginal">Retry original link</button>
+            <button type="button" class="btn btn-sm" id="refreshRetryFewer">Retry with fewer connections</button>
+            <button type="button" class="btn btn-sm" id="refreshRetrySingle">Resume with 1 connection</button>
+          </div>
+        </section>
+
         <div class="refresh-card">
           <h3>Get a new link with the extension</h3>
           <p class="help-text">
@@ -239,17 +248,20 @@
             <span>Paste a new link to the same file</span>
             <input type="url" id="refreshNewUrl" required placeholder="https://example.com/file.zip" />
           </label>
-          <details><summary>Advanced options</summary>
-          <div class="field-row">
-            <label class="field">
-              <span>Cookie (optional)</span>
-              <input type="password" id="refreshCookie" autocomplete="off" />
-            </label>
-            <label class="field">
-              <span>Referer (optional)</span>
-              <input type="url" id="refreshReferer" placeholder="https://example.com/" />
-            </label>
-          </div>
+          <details>
+            <summary>Advanced options</summary>
+            <div class="field-row">
+              <div class="field">
+                <label for="refreshCookie">Cookie (optional)</label>
+                <input type="password" id="refreshCookie" autocomplete="off" />
+                <label class="clear-header"><input type="checkbox" id="refreshClearCookie" /> Clear saved cookie</label>
+              </div>
+              <div class="field">
+                <label for="refreshReferer">Referer (optional)</label>
+                <input type="url" id="refreshReferer" placeholder="https://example.com/" />
+                <label class="clear-header"><input type="checkbox" id="refreshClearReferer" /> Clear saved referer</label>
+              </div>
+            </div>
           </details>
           <div class="modal-actions">
             <button type="button" class="btn btn-ghost" data-close-modal="refreshModal">Close</button>
@@ -316,6 +328,13 @@
             <input type="number" id="setConcurrent" min="1" max="10" required />
           </label>
         </div>
+        <label class="pill-switch-label">
+          <input type="checkbox" id="setAutoReduceConnections" class="pill-switch-input" role="switch" />
+          <span class="pill-switch" aria-hidden="true">
+            <span class="pill-switch-thumb"></span>
+          </span>
+          <span>Auto-reduce connections</span>
+        </label>
         <div class="field-row align-center">
           <label class="field">
             <span>Minimum size (KB, 0 for all)</span>

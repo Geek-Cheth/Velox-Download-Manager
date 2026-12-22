@@ -50,12 +50,17 @@
     refreshFilename: document.getElementById('refreshFilename'),
     refreshProgressInfo: document.getElementById('refreshProgressInfo'),
     refreshError: document.getElementById('refreshError'),
+    refreshRetryOriginal: document.getElementById('refreshRetryOriginal'),
+    refreshRetryFewer: document.getElementById('refreshRetryFewer'),
+    refreshRetrySingle: document.getElementById('refreshRetrySingle'),
     refreshPageUrl: document.getElementById('refreshPageUrl'),
     startAwaitRefreshBtn: document.getElementById('startAwaitRefreshBtn'),
     manualRefreshForm: document.getElementById('manualRefreshForm'),
     refreshNewUrl: document.getElementById('refreshNewUrl'),
     refreshCookie: document.getElementById('refreshCookie'),
     refreshReferer: document.getElementById('refreshReferer'),
+    refreshClearCookie: document.getElementById('refreshClearCookie'),
+    refreshClearReferer: document.getElementById('refreshClearReferer'),
     speedModal: document.getElementById('speedModal'),
     speedModalFilename: document.getElementById('speedModalFilename'),
     speedPresets: document.getElementById('speedPresets'),
@@ -64,6 +69,7 @@
     settingsForm: document.getElementById('settingsForm'),
     setDownloadDir: document.getElementById('setDownloadDir'),
     setConnections: document.getElementById('setConnections'),
+    setAutoReduceConnections: document.getElementById('setAutoReduceConnections'),
     setConcurrent: document.getElementById('setConcurrent'),
     setMinSize: document.getElementById('setMinSize'),
     setIntercept: document.getElementById('setIntercept'),
@@ -305,8 +311,11 @@
   }
 
   const cards = new Map();
+  const liveFields = ['totalSize', 'downloaded', 'speed', 'eta', 'retryCount', 'maxRetries', 'error',
+    'connections', 'effectiveConnections', 'activeConnections', 'recoveryReason'];
 
   function render() {
+    if (el.refreshModal.open) updateRetryOptions();
     el.globalSpeed.textContent = formatSpeed(state.globalSpeed);
     el.folderName.textContent = state.settings.downloadDir || 'Download folder';
     el.speedPill.classList.toggle('is-active', state.globalSpeed > 0 || state.activeCount > 0);
@@ -359,11 +368,12 @@
       const rebuild = !prev || ['status', 'category', 'filename', 'url', 'pageUrl', 'speedLimitKbps'].some(k => prev[k] !== d[k]);
       if (rebuild) {
         const node = createCard(d);
-        const restoreAction = card?.node.contains(document.activeElement) ? document.activeElement.dataset.action : null;
+        const focused = card?.node.contains(document.activeElement) ? document.activeElement : null;
         card?.node.replaceWith(node);
-        if (restoreAction) {
-          const next = node.querySelector(`[data-action="${restoreAction}"]`) || node.querySelector('button');
-          next?.focus({ preventScroll: true });
+        if (focused) {
+          const selector = focused.dataset.refreshId ? '[data-refresh-id]' :
+            focused.dataset.speedId ? '[data-speed-id]' : `[data-action="${focused.dataset.action}"]`;
+          (node.querySelector(selector) || node.querySelector('button'))?.focus({ preventScroll: true });
         }
         card = {
           node, fill: node.querySelector('.progress-fill'), progress: node.querySelector('.progress-text'),
@@ -373,7 +383,7 @@
       }
       const at = el.downloadList.children[index];
       if (at !== card.node) el.downloadList.insertBefore(card.node, at || null);
-      if (!rebuild && ['totalSize', 'downloaded', 'speed', 'eta', 'retryCount', 'maxRetries', 'error'].every(k => prev[k] === d[k])) return;
+      if (!rebuild && liveFields.every(k => prev[k] === d[k])) return;
       card.task = d;
       if (rebuild || prev.error !== d.error) {
         card.error.classList.toggle('hidden', !d.error);
@@ -383,15 +393,44 @@
       const progress = d.status === 'completed' ? formatBytes(d.downloaded) :
         d.totalSize > 0 ? `${formatBytes(d.downloaded)} / ${formatBytes(d.totalSize)} · ${Math.floor(pct)}%` :
         `${formatBytes(d.downloaded)} downloaded`;
-      const info = d.status === 'downloading'
+      let info = d.status === 'downloading'
         ? `${formatSpeed(d.speed)}${d.eta > 0 ? ` · ${formatETA(d.eta)} left` : ''}`
         : statusLabel(d.status, d);
+      const reduced = (activeStatuses.has(d.status) || d.status === 'paused') &&
+        d.effectiveConnections > 0 && d.effectiveConnections < d.connections;
+      if (reduced) info += ` · ${d.effectiveConnections}/${d.connections} conn`;
+      const hint = reduced ? `Connection limit reduced from ${d.connections} to ${d.effectiveConnections}` : '';
+      if (card.info.title !== hint) card.info.title = hint;
       if (card.progress.textContent !== progress) card.progress.textContent = progress;
       if (card.info.textContent !== info) card.info.textContent = info;
       if (rebuild || prev.downloaded !== d.downloaded || prev.totalSize !== d.totalSize) {
         card.fill.style.width = `${pct.toFixed(1)}%`;
       }
     });
+    if (el.refreshModal.open && state.refreshTaskId) {
+      const task = state.downloads.find(d => d.id === state.refreshTaskId);
+      if (!task || !refreshableStatuses.has(task.status)) {
+        closeModal('refreshModal');
+      } else {
+        updateRefreshSummary(task);
+        updateRetryOptions();
+      }
+    }
+  }
+
+  const refreshableStatuses = new Set(['paused', 'link_expired', 'error', 'queued', 'retrying']);
+  function needsRestartConfirm(task) {
+    return Boolean(task && task.downloaded > 0 && (task.supportsRange === false || task.totalSize <= 0));
+  }
+  function confirmRestartIfNeeded(task) {
+    if (!needsRestartConfirm(task)) return true;
+    return window.confirm('This download cannot resume from saved progress. Retrying will restart from the beginning. Continue?');
+  }
+  function updateRefreshSummary(task) {
+    el.refreshFilename.textContent = task.filename || task.originalFilename || 'Download';
+    const saved = `${formatBytes(task.downloaded)} saved so far`;
+    el.refreshProgressInfo.textContent = needsRestartConfirm(task)
+      ? `${saved}. Retrying will restart this download from the beginning.` : saved;
   }
 
   function createCard(d) {
@@ -422,8 +461,9 @@
       actions.push(`<button class="icon-action-btn" data-action="pause" data-id="${escapeHtml(d.id)}" title="Pause" aria-label="Pause">${ICONS.pause}</button>`);
     } else if (canResume) {
       actions.push(`<button class="icon-action-btn primary" data-action="resume" data-id="${escapeHtml(d.id)}" title="Resume" aria-label="Resume">${ICONS.play}</button>`);
-    } else if (d.status === 'canceled') {
-      actions.push(`<button class="icon-action-btn" data-action="retry" data-id="${escapeHtml(d.id)}" title="Retry" aria-label="Retry">${ICONS.retry}</button>`);
+    } else if (isExpired || d.status === 'canceled') {
+      const title = isExpired ? 'Retry original link' : 'Retry';
+      actions.push(`<button class="icon-action-btn" data-action="retry" data-id="${escapeHtml(d.id)}" title="${title}" aria-label="${title}">${ICONS.retry}</button>`);
     }
 
     if (canRefresh) {
@@ -494,17 +534,39 @@
     }
   }
 
+  const headerFields = [
+    ['Cookie', el.refreshCookie, el.refreshClearCookie],
+    ['Referer', el.refreshReferer, el.refreshClearReferer],
+  ];
+  for (const [, input, clear] of headerFields) {
+    clear.addEventListener('change', () => { input.disabled = clear.checked; });
+  }
+
+  function updateRetryOptions() {
+    const task = state.downloads.find(d => d.id === state.refreshTaskId);
+    const current = task?.effectiveConnections || task?.connections || 8;
+    const fewer = Math.max(1, Math.floor(current / 2));
+    const disabled = el.startAwaitRefreshBtn.disabled || current <= 1;
+    const title = current <= 1 ? 'Already using 1 connection' :
+      `Retry with ${fewer} connection${fewer === 1 ? '' : 's'}`;
+    if (el.refreshRetryFewer.disabled !== disabled) el.refreshRetryFewer.disabled = disabled;
+    if (el.refreshRetryFewer.title !== title) el.refreshRetryFewer.title = title;
+    if (el.refreshRetryFewer.value !== String(fewer)) el.refreshRetryFewer.value = String(fewer);
+  }
+
   function openRefreshModal(taskId) {
     const task = state.downloads.find((d) => d.id === taskId);
     if (!task) return;
     state.refreshTaskId = taskId;
     showRefreshError('');
-    el.refreshFilename.textContent = task.filename || task.originalFilename || 'Download';
-    el.refreshProgressInfo.textContent = `${formatBytes(task.downloaded)} saved so far`;
+    updateRefreshSummary(task);
     el.refreshPageUrl.value = task.pageUrl || '';
     el.refreshNewUrl.value = '';
-    el.refreshCookie.value = '';
-    el.refreshReferer.value = '';
+    for (const [, input, clear] of headerFields) {
+      input.value = '';
+      input.disabled = clear.checked = false;
+    }
+    updateRetryOptions();
     openModal('refreshModal');
   }
 
@@ -514,19 +576,18 @@
     if (message) el.refreshError.scrollIntoView({ block: 'nearest' });
   }
 
-  async function submitRefresh(action, method, body, successMessage) {
+  async function submitRefresh(request, successMessage, checkingLink = false) {
     const taskId = state.refreshTaskId;
     if (!taskId || el.startAwaitRefreshBtn.disabled) return;
     showRefreshError('');
     const submit = el.manualRefreshForm.querySelector('[type="submit"]');
     const label = submit.textContent;
-    el.startAwaitRefreshBtn.disabled = true;
-    submit.disabled = true;
-    if (action === 'refresh-url') submit.textContent = 'Checking link…';
+    const controls = [el.startAwaitRefreshBtn, el.refreshRetryOriginal, el.refreshRetryFewer, el.refreshRetrySingle, submit];
+    const focused = document.activeElement;
+    for (const control of controls) control.disabled = true;
+    if (checkingLink) submit.textContent = 'Checking link…';
     try {
-      await api(`/api/downloads/${encodeURIComponent(taskId)}/${action}`, {
-        method, body: JSON.stringify(body),
-      });
+      await request(taskId);
       if (state.refreshTaskId === taskId) closeModal('refreshModal');
       toast(successMessage);
     } catch (err) {
@@ -536,9 +597,12 @@
         toast(err.message, true);
       }
     } finally {
-      el.startAwaitRefreshBtn.disabled = false;
-      submit.disabled = false;
+      for (const control of controls) control.disabled = false;
+      updateRetryOptions();
       submit.textContent = label;
+      if (el.refreshModal.open && state.refreshTaskId === taskId && document.activeElement === document.body) {
+        focused?.focus({ preventScroll: true });
+      }
     }
   }
 
@@ -553,7 +617,14 @@
     });
     dialog.addEventListener('close', () => {
       if (dialog.contains(el.toastContainer)) document.body.append(el.toastContainer);
-      if (dialog === el.refreshModal) el.refreshCookie.value = '';
+      if (dialog === el.refreshModal) {
+        el.refreshCookie.value = '';
+        // A live status update can replace the button that opened the dialog.
+        if (document.activeElement === document.body) {
+          const card = cards.get(state.refreshTaskId);
+          (card?.node.querySelector('[data-refresh-id]') || card?.node.querySelector('button') || el.searchInput).focus({ preventScroll: true });
+        }
+      }
     });
   });
 
@@ -620,6 +691,7 @@
   document.getElementById('openSettingsBtn').addEventListener('click', () => {
     el.setDownloadDir.value = state.settings.downloadDir || '';
     el.setConnections.value = String(state.settings.defaultConnections || 8);
+    el.setAutoReduceConnections.checked = state.settings.autoReduceConnections !== false;
     el.setConcurrent.value = String(state.settings.MaxConcurrent || state.settings.maxConcurrent || 3);
     el.setMinSize.value = String(state.settings.minInterceptSizeKb || 0);
     el.setIntercept.checked = Boolean(state.settings.interceptEnabled);
@@ -702,6 +774,19 @@
     }
   });
 
+  function retryOriginal(connections) {
+    const task = state.downloads.find(d => d.id === state.refreshTaskId);
+    if (!task || !refreshableStatuses.has(task.status)) {
+      closeModal('refreshModal');
+      return;
+    }
+    if (!confirmRestartIfNeeded(task)) return;
+    return submitRefresh(id => sendAction(id, 'retry', false, connections), 'Retrying the original link.');
+  }
+  el.refreshRetryOriginal.addEventListener('click', () => retryOriginal());
+  el.refreshRetryFewer.addEventListener('click', () => retryOriginal(Number(el.refreshRetryFewer.value)));
+  el.refreshRetrySingle.addEventListener('click', () => retryOriginal(1));
+
   el.startAwaitRefreshBtn.addEventListener('click', async () => {
     if (!state.refreshTaskId) return;
     const pageUrl = el.refreshPageUrl.value.trim();
@@ -710,8 +795,9 @@
       el.refreshPageUrl.focus();
       return;
     }
-    await submitRefresh('await-refresh', 'POST', { active: true, openPage: true, pageUrl },
-      'Waiting for the browser extension to open the source page.');
+    await submitRefresh(id => api(`/api/downloads/${encodeURIComponent(id)}/await-refresh`, {
+      method: 'POST', body: JSON.stringify({ active: true, openPage: true, pageUrl }),
+    }), 'Waiting for the browser extension to open the source page.');
   });
 
   el.manualRefreshForm.addEventListener('submit', async (e) => {
@@ -724,10 +810,14 @@
       return;
     }
     const headers = {};
-    if (el.refreshCookie.value.trim()) headers.Cookie = el.refreshCookie.value.trim();
-    if (el.refreshReferer.value.trim()) headers.Referer = el.refreshReferer.value.trim();
+    for (const [name, input, clear] of headerFields) {
+      if (clear.checked) headers[name] = '';
+      else if (input.value.trim()) headers[name] = input.value.trim();
+    }
 
-    await submitRefresh('refresh-url', 'PUT', { url, headers }, 'Link accepted. Resuming the download.');
+    await submitRefresh(id => api(`/api/downloads/${encodeURIComponent(id)}/refresh-url`, {
+      method: 'PUT', body: JSON.stringify({ url, headers }),
+    }), 'Link accepted. Resuming the download.', true);
   });
 
   el.settingsForm.addEventListener('submit', async (e) => {
@@ -738,6 +828,7 @@
         body: JSON.stringify({
           downloadDir: el.setDownloadDir.value.trim(),
           defaultConnections: parseInt(el.setConnections.value, 10) || 8,
+          autoReduceConnections: el.setAutoReduceConnections.checked,
           maxConcurrent: parseInt(el.setConcurrent.value, 10) || 3,
           minInterceptSizeKb: parseInt(el.setMinSize.value, 10) || 0,
           interceptEnabled: el.setIntercept.checked,
@@ -796,7 +887,11 @@
       return;
     }
     if (action === 'cancel' && !window.confirm('Cancel this download? To keep your progress, choose Pause instead.')) return;
-    await sendAction(id, action);
+    if (action === 'retry') {
+      const task = state.downloads.find((d) => d.id === id);
+      if (!confirmRestartIfNeeded(task)) return;
+    }
+    await sendAction(id, action).catch(err => toast(err.message, true));
   });
 
   el.removeForm.addEventListener('submit', async (e) => {
@@ -804,18 +899,16 @@
     const id = el.removeForm.dataset.task;
     const deleteFile = !el.removeFile.disabled && el.removeFile.checked;
     closeModal('removeModal');
-    await sendAction(id, 'delete', deleteFile);
+    await sendAction(id, 'delete', deleteFile).catch(err => toast(err.message, true));
   });
 
-  async function sendAction(id, action, deleteFile = false) {
-    try {
-      await api(`/api/downloads/${encodeURIComponent(id)}/action`, {
-        method: 'POST',
-        body: JSON.stringify({ action, deleteFile }),
-      });
-    } catch (err) {
-      toast(err.message, true);
-    }
+  async function sendAction(id, action, deleteFile = false, connections) {
+    const body = { action };
+    if (action === 'delete') body.deleteFile = deleteFile;
+    if (Number.isInteger(connections) && connections > 0) body.connections = connections;
+    return api(`/api/downloads/${encodeURIComponent(id)}/action`, {
+      method: 'POST', body: JSON.stringify(body),
+    });
   }
 
   function connectWS() {
@@ -847,7 +940,7 @@
             state.downloads.unshift(msg.data);
           }
           render();
-          toast(`Link expired for ${msg.data.filename || 'this file'}. Choose Replace link to resume.`, true);
+          toast(`Link expired for ${msg.data.filename || 'this file'}. Retry the original link or replace it.`, true);
         }
       } catch (_) {}
     };
